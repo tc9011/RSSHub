@@ -4,7 +4,7 @@ import type { Route } from '@/types';
 import cache from '@/utils/cache';
 import got from '@/utils/got';
 
-import loadArticle from './article';
+import { loadArticle } from './article';
 import { SUB_NAME_PREFIX, SUB_URL } from './const';
 
 export const route: Route = {
@@ -22,19 +22,19 @@ export const route: Route = {
     },
     radar: [
         {
-            source: ['baobua.com/cat/:category'],
+            source: ['baobua.net/category/:category'],
             target: '/category/:category',
         },
     ],
     name: 'Category',
     maintainers: ['AiraNadih'],
     handler,
-    url: 'baobua.com/',
+    url: 'baobua.net/',
 };
 
 async function handler(ctx) {
     const category = ctx.req.param('category');
-    const url = `${SUB_URL}cat/${category}/`;
+    const url = `${SUB_URL}category/${category}`;
 
     const response = await got(url);
     const $ = load(response.body);
@@ -56,7 +56,7 @@ async function handler(ctx) {
                     }
                     return cache.tryGet(link, () => loadArticle(link));
                 })
-                .filter(Boolean)
+                .filter((entry): entry is NonNullable<typeof entry> => Boolean(entry))
         ),
     };
 }

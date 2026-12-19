@@ -1,6 +1,8 @@
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+import type { Context } from 'hono';
+import { matchedRoutes } from 'hono/route';
 import { stringifyQuery } from 'ufo';
 
 export const getRouteNameFromPath = (path: string) => {
@@ -11,6 +13,8 @@ export const getRouteNameFromPath = (path: string) => {
     return null;
 };
 
+export const getMatchedRoutePath = (ctx: Context): string => matchedRoutes(ctx).find((route) => route.method !== 'ALL')?.path ?? '/*';
+
 export const getPath = (request: Request): string => {
     // Optimized: RegExp is faster than indexOf() + slice()
     const match = request.url.match(/^https?:\/\/[^/]+(\/[^?]*)/);
@@ -19,13 +23,13 @@ export const getPath = (request: Request): string => {
 
 const humanize = (times: string[]) => {
     const [delimiter, separator] = [',', '.'];
-    const orderTimes = times.map((v) => v.replaceAll(/(\d)(?=(\d{3})+(?!\d))/g, '$1' + delimiter));
+    const orderTimes = times.map((v) => v.replaceAll(/(\d)(?=(\d{3})+(?!\d))/g, (_match, p1) => p1 + delimiter));
     return orderTimes.join(separator);
 };
 
 export const time = (start: number) => {
-    const delta = Date.now() - start;
-    return humanize([delta < 1000 ? delta + 'ms' : Math.round(delta / 1000) + 's']);
+    const delta = performance.now() - start;
+    return humanize([delta < 1000 ? Math.round(delta) + 'ms' : Math.round(delta / 1000) + 's']);
 };
 
 export const getCurrentPath = (metaUrl: string) => {
@@ -40,26 +44,4 @@ function isPureObject(o: any) {
 export function getSearchParamsString(searchParams: any) {
     const searchParamsString = isPureObject(searchParams) ? stringifyQuery(searchParams) : null;
     return searchParamsString ?? new URLSearchParams(searchParams).toString();
-}
-
-/**
- * parse duration string to seconds
- * @param {string} timeStr - duration string like "01:01:01" / "01:01" / "59"
- * @returns {number}       - total seconds
- */
-export function parseDuration(timeStr: string | undefined | null): number | undefined {
-    if (!timeStr) {
-        return;
-    }
-    const clean = timeStr.trim().replaceAll(/[^\d:]/g, '');
-    return clean
-        .split(':')
-        .toReversed()
-        .reduce((total, part, idx) => {
-            const n = Number(part);
-            if (Number.isNaN(n)) {
-                throw new TypeError(`Invalid segment: ${part}`);
-            }
-            return total + n * Math.pow(60, idx);
-        }, 0);
 }

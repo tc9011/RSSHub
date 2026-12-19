@@ -1,9 +1,10 @@
 import type { Route } from '@/types';
 import cache from '@/utils/cache';
 import ofetch from '@/utils/ofetch';
+import { getRouteLimit } from '@/utils/route-limit';
 
 import type { AuthorResponse, LiteratureResponse } from './types';
-import { baseUrl, parseLiterature } from './utils';
+import { baseUrl, literatureFields, parseLiterature } from './utils';
 
 export const route: Route = {
     path: '/authors/:id',
@@ -19,7 +20,7 @@ export const route: Route = {
     handler,
 };
 
-export const getAuthorById = (id: string) =>
+const getAuthorById = (id: string) =>
     cache.tryGet(`inspirehep:author:${id}`, () =>
         ofetch<AuthorResponse>(`${baseUrl}/api/authors/${id}`, {
             headers: {
@@ -31,9 +32,9 @@ export const getAuthorById = (id: string) =>
 
 async function handler(ctx) {
     const id = ctx.req.param('id');
-    const limit = ctx.req.query('limit') ? Number.parseInt(ctx.req.query('limit')) : 25;
+    const limit = getRouteLimit(ctx, 25);
 
-    const authorInfo = (await getAuthorById(id)) as AuthorResponse;
+    const authorInfo = await getAuthorById(id);
     const response = await ofetch<LiteratureResponse>(`${baseUrl}/api/literature`, {
         query: {
             sort: 'mostrecent',
@@ -41,13 +42,14 @@ async function handler(ctx) {
             page: 1,
             search_type: 'hep-author-publication',
             author: authorInfo.metadata.facet_author_name,
+            fields: literatureFields,
         },
     });
 
     const items = parseLiterature(response.hits.hits);
 
     return {
-        title: `${authorInfo.metadata.name.preferred_name} - INSPIRE`,
+        title: `${authorInfo.metadata.name.preferred_name || authorInfo.metadata.name.value} - INSPIRE`,
         link: `${baseUrl}/authors/${id}`,
         item: items,
     };
