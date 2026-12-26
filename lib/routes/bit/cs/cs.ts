@@ -39,9 +39,9 @@ async function handler() {
 
     const $ = load(response.data);
 
-    const list = $('.box_list01 li').toArray();
+    const list = $('.sub_054_2 ul > li').toArray();
 
-    const result = await util.ProcessFeed(list, cache);
+    const result = await util.processFeed(list, cache);
 
     return {
         title: $('title').text(),

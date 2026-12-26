@@ -1,5 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+// The first load of the whole app takes seconds, keep it out of the time limit of a single test
+const { init: warmUp } = await import('./pkg');
+await warmUp();
+
 describe('pkg', () => {
     beforeEach(() => {
         vi.resetModules();
@@ -93,6 +97,8 @@ describe('pkg', () => {
             {
                 path: '/hello',
                 name: 'Custom Hello',
+                maintainers: [],
+                example: '/custom/hello',
                 handler: () => ({
                     title: 'Custom',
                     link: 'https://example.com',
@@ -127,6 +133,8 @@ describe('pkg', () => {
         await registerRoute('custom-response', {
             path: '/hello',
             name: 'Custom Response',
+            maintainers: [],
+            example: '/custom-response/hello',
             handler: () => new Response('ok'),
         });
 

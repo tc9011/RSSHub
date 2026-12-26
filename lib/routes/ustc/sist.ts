@@ -1,11 +1,11 @@
 import { load } from 'cheerio';
+import pMap from 'p-map';
 
 import InvalidParameterError from '@/errors/types/invalid-parameter';
-import type { Route } from '@/types';
+import type { DataItem, Route } from '@/types';
 import cache from '@/utils/cache';
 import got from '@/utils/got';
-import { parseDate } from '@/utils/parse-date';
-import timezone from '@/utils/timezone';
+import { parseDate } from '@/utils/time';
 
 const map = new Map([
     ['tzgg', { title: '中国科学技术大学信息科学技术学院 - 通知公告', id: '5142' }],
@@ -55,33 +55,41 @@ async function handler(ctx) {
     let items = $('div[portletmode=simpleList]')
         .find('div.card')
         .toArray()
-        .map((item) => {
-            item = $(item);
-            const title = item.find('.card-title > a').attr('title').trim();
-            let link = item.find('.card-title > a').attr('href');
-            link = link.startsWith('/') ? host + link : link;
-            const pubDate = timezone(parseDate(item.find('time').text().replace('发布时间：', ''), 'YYYY-MM-DD'), +8);
+        .map((item): DataItem => {
+            const $item = $(item);
+            const title = $item.find('.card-title > a').attr('title');
+            let link = $item.find('.card-title > a').attr('href');
+            link = link!.startsWith('/') ? host + link : link;
+            const pubDate = parseDate($item.find('time').text().replace('发布时间：', ''), 'YYYY-MM-DD', 8);
             return {
-                title,
+                title: title!,
                 pubDate,
                 link,
             };
         });
 
-    items = await Promise.all(
-        items.map((item) =>
-            cache.tryGet(item.link, async () => {
-                let desc = '';
+    items = await pMap(
+        items,
+        async (item) => {
+            const details = await cache.tryGet<Pick<DataItem, 'description'>>(`ustc:sist:detail:${item.link}`, async () => {
+                const details: Pick<DataItem, 'description'> = {};
                 try {
                     const response = await got(item.link);
-                    desc = load(response.data)('div.wp_articlecontent').html();
-                    item.description = desc;
+                    const $detail = load(response.data);
+                    $detail('.wp_articlecontent [pdfsrc]').each((_, el) => {
+                        const attachment = $detail(el);
+                        const title = attachment.attr('sudyfile-attr')?.match(/'title':'(.+?)'/)?.[1] ?? 'PDF';
+                        attachment.replaceWith($detail('<a>').attr('href', attachment.attr('pdfsrc')).text(title));
+                    });
+                    details.description = $detail('div.wp_articlecontent').html();
                 } catch {
-                    // intranet only contents
+                    // Retain the existing optional-detail fallback.
                 }
-                return item;
-            })
-        )
+                return details;
+            });
+            return { ...item, ...details };
+        },
+        { concurrency: 3 }
     );
 
     return {

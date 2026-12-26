@@ -6,7 +6,7 @@ import { generateProductItem, generateRequestHeaders } from './utils';
 const request = ({ moreToken = '' }) =>
     got({
         method: 'post',
-        url: 'https://srv-mp.app.ikea.cn/content/search/products/advanced',
+        url: 'https://srv.app.ikea.cn/content/search/products/advanced',
         headers: generateRequestHeaders(),
         searchParams: {
             keyword: '新品',
@@ -40,21 +40,8 @@ export const route: Route = {
 };
 
 async function handler() {
-    const allProductSummaries = [];
-
-    const loadMoreRequest = async ({ moreToken }) => {
-        const response = await request({ moreToken });
-        const { data } = response;
-        allProductSummaries.push(data.productSummaries);
-        if (data.moreToken) {
-            await loadMoreRequest({ moreToken: data.moreToken });
-        }
-        return;
-    };
-
-    await loadMoreRequest({});
-
-    const products = allProductSummaries.flat();
+    const { data } = await request({});
+    const products = data.productSummaries;
 
     return {
         title: 'IKEA 宜家 - 当季新品推荐',

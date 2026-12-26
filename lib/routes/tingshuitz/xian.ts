@@ -1,4 +1,7 @@
+import type { Cheerio, CheerioAPI } from 'cheerio';
 import { load } from 'cheerio';
+import type { AnyNode } from 'domhandler';
+import { cloneNode, Document } from 'domhandler';
 import iconv from 'iconv-lite';
 
 import type { Route } from '@/types';
@@ -39,11 +42,21 @@ async function handler() {
             const item = $(el);
 
             const a = item.find('a');
+            const description = copyContent(item, $);
+            description.find('a').remove();
             return {
-                title: a.text().trim(),
-                description: item.text().trim(),
+                title: a.text(),
+                description: description.text().trim() || undefined,
                 link: 'http://www.xazls.com' + a.attr('href'),
             };
         }),
     };
+}
+function copyContent<T extends AnyNode>(selection: Cheerio<T>, $: CheerioAPI): Cheerio<T> {
+    const nodes = selection.toArray().map((node) => cloneNode(node, true));
+    const root = new Document(nodes);
+    for (const node of nodes) {
+        node.parent = root;
+    }
+    return $(nodes);
 }

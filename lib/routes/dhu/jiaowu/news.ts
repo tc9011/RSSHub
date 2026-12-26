@@ -1,9 +1,13 @@
 import { load } from 'cheerio';
+import type { Context } from 'hono';
+import pMap from 'p-map';
 
+import InvalidParameterError from '@/errors/types/invalid-parameter';
 import type { Route } from '@/types';
 import cache from '@/utils/cache';
 import got from '@/utils/got';
-import { parseDate } from '@/utils/parse-date';
+import { replacePlayers } from '@/utils/sudy-cms';
+import { parseDate } from '@/utils/time';
 
 const baseUrl = 'https://jw.dhu.edu.cn';
 
@@ -30,53 +34,50 @@ export const route: Route = {
     maintainers: ['KiraKiseki'],
     handler,
     description: `| 学生专栏 | 教师专栏 | 选课专栏（仅选课期间开放） | 辅修专业 |
-| -------- | -------- | -------- | -------- |
-| student  | teacher  | class    | fxzy     |`,
+| -------- | -------- | -------------------------- | -------- |
+| student  | teacher  | class                      | fxzy     |`,
 };
 
-async function handler(ctx) {
+async function handler(ctx: Context) {
     const type = ctx.req.param('type') || 'student';
+    if (!Object.hasOwn(map, type)) {
+        throw new InvalidParameterError('Invalid notification type. Use student, teacher, class, or fxzy.');
+    }
     const link = `${baseUrl}${map[type]}`;
     const { data: response } = await got(link);
 
     const $ = load(response);
 
-    const items = await Promise.all(
-        $('.list2 > li')
-            .toArray()
-            .map(async (item) => {
-                item = $(item);
-                const newsTitle = item.find('.news_title > a');
-                const newsMeta = item.find('.news_meta');
+    const list = $('.list2 > li')
+        .toArray()
+        .map((element) => {
+            const $item = $(element);
+            const newsTitle = $item.find('.news_title > a');
+            return {
+                title: newsTitle.text(),
+                link: new URL(newsTitle.attr('href')!, baseUrl).href,
+                pubDate: parseDate($item.find('.news_meta').text(), 'YYYY-MM-DD', 8),
+            };
+        });
 
-                // article meta
-                const link = newsTitle.attr('href');
-                const title = newsTitle.text();
-                const pubDate = parseDate(newsMeta.text(), 'YYYY-MM-DD', 'zh-cn');
+    const items = await pMap(
+        list,
+        (item) =>
+            cache.tryGet(item.link, async () => {
+                // Some article bodies are restricted to the university network.
+                let description: string;
+                try {
+                    const { data: response } = await got(item.link);
+                    const $ = load(response);
+                    replacePlayers($);
+                    description = $('.wp_articlecontent').html() ?? '';
+                } catch {
+                    description = '';
+                }
 
-                // fetch article content and return item using cache.tryGet
-                // url as cache key
-                const url = `${baseUrl}${link}`;
-                return await cache.tryGet(url, async () => {
-                    // fetch article content
-                    // some contents are only available for internal network
-                    let description = '';
-                    try {
-                        const { data: response } = await got(url);
-                        const $ = load(response);
-                        description = $('.wp_articlecontent').first().html() ?? '';
-                    } catch {
-                        description = '';
-                    }
-
-                    return {
-                        title,
-                        link,
-                        pubDate,
-                        description,
-                    };
-                });
-            })
+                return { ...item, description };
+            }),
+        { concurrency: 3 }
     );
 
     return {

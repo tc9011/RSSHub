@@ -1,9 +1,8 @@
-import MarkdownIt from 'markdown-it';
-
 import type { Route } from '@/types';
 import { ViewType } from '@/types';
 import got from '@/utils/got';
-import { parseDate } from '@/utils/parse-date';
+import MarkdownIt from '@/utils/markdown-it';
+import { parseDate } from '@/utils/time';
 
 const md = MarkdownIt({
     html: true,
@@ -36,7 +35,7 @@ export const route: Route = {
 
 async function handler() {
     const rootUrl = 'https://bigquant.com';
-    const currentUrl = `${rootUrl}/wiki/api/documents.list`;
+    const currentUrl = `${rootUrl}/wiki2/api/documents.list`;
 
     const response = await got({
         method: 'post',

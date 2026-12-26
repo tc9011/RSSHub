@@ -1,9 +1,11 @@
 import { load } from 'cheerio';
+import pMap from 'p-map';
 
-import type { Route } from '@/types';
+import type { DataItem, Route } from '@/types';
 import { ViewType } from '@/types';
 import cache from '@/utils/cache';
 import got from '@/utils/got';
+import { parseDate } from '@/utils/time';
 
 export const route: Route = {
     path: '/group/:groupid/:type?',
@@ -45,7 +47,7 @@ export const route: Route = {
             target: '/group/:groupid',
         },
     ],
-    name: '豆瓣小组',
+    name: '小组',
     maintainers: ['DIYgod'],
     handler,
 };
@@ -63,30 +65,34 @@ async function handler(ctx) {
     const $ = load(response.data);
     const list = $('.olt tr:not(.th)').slice(0, 30).toArray();
 
-    const items = await Promise.all(
-        list.map((item) => {
+    const items = await pMap(
+        list,
+        (item) => {
             const $1 = $(item);
-            const result = {
-                title: $1.find('.title a').attr('title'),
+            const result: DataItem = {
+                title: $1.find('.title a').attr('title')!,
                 author: $1.find('a').eq(1).text(),
                 link: $1.find('.title a').attr('href'),
             };
-            return cache.tryGet(result.link, async () => {
-                try {
-                    const detailResponse = await got({
-                        method: 'get',
-                        url: result.link,
-                    });
-                    const $ = load(detailResponse.data);
-
-                    result.pubDate = $('.create-time').text();
-                    result.description = $('.rich-content').html();
-                    return result;
-                } catch {
-                    return result;
+            const topicId = result.link!.match(/\/group\/topic\/(\d+)/)![1];
+            return cache.tryGet(`douban:group:topic:${topicId}`, async () => {
+                // The topic page on www.douban.com redirects to a verification page, so read the topic from the mobile API
+                const { data: topic } = await got(`https://m.douban.com/rexxar/api/v2/group/topic/${topicId}`, {
+                    headers: { Referer: 'https://m.douban.com/' },
+                });
+                // Throw so that an empty body is never cached
+                if (!topic.content) {
+                    throw new Error(`The Douban API returned no content for group topic ${topicId}.`);
                 }
+
+                result.pubDate = parseDate(topic.create_time, 'YYYY-MM-DD HH:mm:ss', 8);
+                // Topics with a horizontal layout keep their pictures out of the content
+                const photos = topic.image_layout === 'horizontal' ? topic.photos.map((photo) => `<br><img src="${photo.image.normal.url}">`).join('') : '';
+                result.description = topic.content + photos;
+                return result;
             });
-        })
+        },
+        { concurrency: 3 }
     );
 
     return {

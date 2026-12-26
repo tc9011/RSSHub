@@ -2,7 +2,7 @@ import { load } from 'cheerio';
 
 import type { Route } from '@/types';
 import got from '@/utils/got';
-import { parseDate } from '@/utils/parse-date';
+import { parseDate } from '@/utils/time';
 
 export const route: Route = {
     path: '/',
@@ -32,11 +32,17 @@ async function handler() {
             const link = element.find('h2 > a').attr('href');
             const description = element.find('p.note').text();
             const dateraw = element.find('time').text();
-
+            element.find('.meta .cat i').remove();
             return {
-                title,
+                title: title!,
                 description,
                 link,
+                image: element.find('a.focus img.thumb').attr('src'),
+                category: element
+                    .find('.meta .cat')
+                    .toArray()
+                    .map((category) => $(category).text())
+                    .filter(Boolean),
                 pubDate: parseDate(dateraw, 'YYYY-MM-DD'),
             };
         });

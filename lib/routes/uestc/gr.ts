@@ -1,24 +1,24 @@
 import { load } from 'cheerio';
 import type { Context } from 'hono';
+import { FetchError } from 'ofetch';
+import pMap from 'p-map';
 
 import InvalidParameterError from '@/errors/types/invalid-parameter';
-import type { Data, DataItem, Route } from '@/types';
+import type { Data, Route } from '@/types';
 import cache from '@/utils/cache';
 import ofetch from '@/utils/ofetch';
-import { parseDate } from '@/utils/parse-date';
-import timezone from '@/utils/timezone';
+import { parseDate, parseDateStrict } from '@/utils/time';
 
 const baseUrl = 'https://gr.uestc.edu.cn/';
-const detailUrl = 'https://gr.uestc.edu.cn/';
 
-const dateTimeRegex = /(\d{4}-\d{2}-\d{2} \d{2}:\d{2})/;
+const dateTimeRegex = /(\d{4}年\d{2}月\d{2}日 \d{2}:\d{2})/;
 
 const typeUrlMap = {
-    important: 'tongzhi/',
-    teaching: 'tongzhi/119',
-    degree: 'tongzhi/129',
-    student: 'tongzhi/122',
-    practice: 'tongzhi/123',
+    important: 'yzgg/zygg.htm',
+    teaching: 'yzgg/jxgl.htm',
+    degree: 'yzgg/xwgl.htm',
+    student: 'yzgg/xsgl.htm',
+    practice: 'yzgg/jysj.htm',
 };
 
 const typeNameMap = {
@@ -59,45 +59,55 @@ export const route: Route = {
 
 async function handler(ctx: Context): Promise<Data> {
     const type = ctx.req.param('type') || 'important';
-    if (type in typeUrlMap === false) {
+    if (!Object.hasOwn(typeUrlMap, type)) {
         throw new InvalidParameterError('type not supported');
     }
     const typeName = typeNameMap[type];
 
-    const indexContent = await ofetch(baseUrl + typeUrlMap[type]);
+    const indexUrl = new URL(typeUrlMap[type], baseUrl).href;
+    const indexContent = await ofetch(indexUrl);
 
     const $ = load(indexContent);
-    const entries = $('div.title').toArray();
+    const entries = $('.inner-s2 li > a').toArray();
 
-    const items = entries.map(async (entry) => {
-        const element = $(entry);
-        const newsTitle = element.find('a').text() ?? '';
-        const newsLink = detailUrl + element.find('a').attr('href');
+    const out = await pMap(
+        entries,
+        async (entry) => {
+            const element = $(entry);
+            const newsTitle = element.find('h3').text();
+            const newsLink = new URL(element.attr('href')!, indexUrl).href;
 
-        const newsDetail = await cache.tryGet(newsLink, async () => {
-            const newsContent = await ofetch(newsLink);
-            const content = load(newsContent);
+            const newsDetail = await cache.tryGet(`uestc:gr:v3:${newsLink}`, async () => {
+                let newsContent;
+                try {
+                    newsContent = await ofetch(newsLink);
+                } catch (error) {
+                    // a removed notice can stay in the list, keep the list item then
+                    if (error instanceof FetchError && error.statusCode === 404) {
+                        return { pubDate: parseDate(`${element.find('time em').text()}-${element.find('time span').text()}`, 8) };
+                    }
+                    throw error;
+                }
+                const content = load(newsContent);
 
-            const basicInfo = content('div.topic_detail_header').find('div.info').text();
-            const match = dateTimeRegex.exec(basicInfo);
+                const basicInfo = content('.dtl-tit .cont').text();
+                const match = dateTimeRegex.exec(basicInfo);
 
-            return {
-                title: newsTitle,
-                link: newsLink,
-                pubDate: match ? timezone(parseDate(match[1]), +8) : null,
-                description: content('div.content').html(),
-            };
-        });
+                return {
+                    pubDate: match ? parseDateStrict(match[1], 'YYYY年MM月DD日 HH:mm', 8) : undefined,
+                    description: content('.dtl-txt').html(),
+                };
+            });
 
-        return newsDetail;
-    });
-
-    const out = await Promise.all(items);
+            return { title: newsTitle, link: newsLink, ...newsDetail };
+        },
+        { concurrency: 3 }
+    );
 
     return {
         title: `研究生院通知（${typeName}）`,
         link: baseUrl,
         description: `电子科技大学研究生院通知（${typeName}）`,
-        item: out as DataItem[],
+        item: out,
     };
 }

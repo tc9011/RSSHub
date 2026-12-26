@@ -1,12 +1,16 @@
 # folders
 .devcontainer
 .github
-.husky
 .idea
 .idx
 .vscode
 app-minimal
+assets/build
 coverage
+dist
+dist-container
+dist-lib
+dist-worker
 eslint-plugins
 node_modules
 test
@@ -22,6 +26,7 @@ test
 .(yarn|npm|nvm)rc
 *.md
 *.nix
+*.tsbuildinfo
 Dockerfile*
 LICENSE
 app.json

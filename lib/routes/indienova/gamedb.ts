@@ -1,14 +1,28 @@
 import { load } from 'cheerio';
+import pMap from 'p-map';
 
-import type { Route } from '@/types';
+import type { DataItem, Route } from '@/types';
 import cache from '@/utils/cache';
 import got from '@/utils/got';
-import { parseDate } from '@/utils/parse-date';
-import timezone from '@/utils/timezone';
+import { parseDate, parseRelativeDate } from '@/utils/time';
 
 export const route: Route = {
-    path: '/gamedb/recent',
-    name: 'Unknown',
+    name: 'GameDB 游戏库',
+    path: '/gamedb/recent/:platform?',
+    example: '/indienova/gamedb/recent',
+    categories: ['game'],
+    parameters: {
+        platform: {
+            description: '平台，留空为 `all`',
+            options: [
+                { value: 'all', label: '全部' },
+                { value: 'ps4', label: 'PS4' },
+                { value: 'xboxone', label: 'XBOX One' },
+                { value: 'nintendo-switch', label: 'Nintendo Switch' },
+            ],
+            default: 'all',
+        },
+    },
     maintainers: ['TonyRL'],
     handler,
 };
@@ -22,39 +36,55 @@ async function handler(ctx) {
 
     const list = $('.related-game')
         .toArray()
-        .map((item) => {
-            item = $(item);
+        .map((item): DataItem => {
+            const $item = $(item);
             return {
-                title: item
+                title: $item
                     .find('span')
                     .contents()
                     .filter((_, el) => el.nodeType === 3)
                     .text(),
-                link: new URL(item.find('a').attr('href'), baseUrl).href,
+                link: new URL($item.find('a').attr('href')!, baseUrl).href,
+                // such as 昨天 12-23 08:00
+                pubDate: parseRelativeDate(
+                    $item
+                        .find('small')
+                        .first()
+                        .text()
+                        .replace(/( \d\d-\d\d)? \d\d:\d\d$/, '')
+                ),
             };
         });
 
-    const items = await Promise.all(
-        list.map((item) =>
-            cache.tryGet(item.link, async () => {
-                const { data: response } = await got(item.link);
-                const $ = load(response);
+    const items = await pMap(
+        list,
+        async (item) => {
+            try {
+                return await cache.tryGet(item.link!, async () => {
+                    const { data: response } = await got(item.link);
+                    const $ = load(response);
 
-                const featureBox = $('.feature-box');
-                if (featureBox.length) {
-                    item.description = featureBox.find('p').first().text();
+                    const featureBox = $('.feature-box');
+                    if (featureBox.length) {
+                        item.description = featureBox.find('p').first().text();
+                        return item;
+                    }
+
+                    const article = $('.row article');
+                    article.find('#showHiddenText').remove();
+
+                    item.description = [$('.cover-image').prop('outerHTML'), $('.tab-container').html(), article.html()].join('');
+                    const releaseDate = $('.gamedb-release').text().replaceAll(/[()]/g, '');
+                    item.pubDate = releaseDate ? parseDate(releaseDate, 8) : item.pubDate;
+
                     return item;
-                }
-
-                const article = $('.row article');
-                article.find('#showHiddenText').remove();
-
-                item.description = $('.cover-image').prop('outerHTML') + $('.tab-container').html() + article.html();
-                item.pubDate = $('.gamedb-release').length ? timezone(parseDate($('.gamedb-release').text().replaceAll(/[()]/g, '')), +8) : null;
-
+                });
+            } catch {
+                // keep the list entry when its page has been removed
                 return item;
-            })
-        )
+            }
+        },
+        { concurrency: 3 }
     );
 
     return {

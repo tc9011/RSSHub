@@ -1,4 +1,5 @@
 import { load } from 'cheerio';
+import pMap from 'p-map';
 
 import type { Data, DataItem, Route } from '@/types';
 import { ViewType } from '@/types';
@@ -32,41 +33,44 @@ export const route: Route = {
     description: 'Provides a better reading experience (full articles) over the official ones.',
     view: ViewType.Notifications,
 };
-
 async function handler() {
-    const feed = await parser.parseURL('https://www.warp.dev/blog/rss.xml');
+    const feed = await parser.parseURL('https://www.warp.dev/blog/feed.xml');
+    if (!feed.title) {
+        throw new Error('Warp blog feed has no title');
+    }
 
-    const items = await Promise.all(
-        feed.items.map((item) =>
-            cache.tryGet(item.link as string, async () => {
-                const data = await ofetch(item.link as string);
+    const items = await pMap(
+        feed.items,
+        async (item) => {
+            const { link, title } = item;
+            if (!link || !title) {
+                throw new Error('Warp blog feed item has no link or title');
+            }
+            const { description } = await cache.tryGet<Pick<DataItem, 'description'>>(`warp:detail-with-metadata:${link}`, async () => {
+                const data = await ofetch(link);
                 const $ = load(data);
-
-                const main = $('main');
-
+                const article = $('main article');
+                const main = article.children('div');
+                main.prepend(article.children('header').children('[class^="aspect-"]').find('img'));
                 // clean HTML
                 main.find('style').remove();
                 main.find('[style]').removeAttr('style');
                 main.find('[class]').removeAttr('class');
                 main.find('[id]').removeAttr('id');
                 main.find('[preload]').removeAttr('preload');
-                main.find('script').remove();
-                main.find('figcaption').remove();
+                return { description: main.html() };
+            });
 
-                // remove title, time and button
-                main.find('section').first().find('div').first().remove();
-
-                item.content = main.html() as string;
-
-                return {
-                    title: item.title,
-                    link: item.link,
-                    description: item.content,
-                    pubDate: item.pubDate,
-                    author: item.creator,
-                } as DataItem;
-            })
-        )
+            return {
+                title,
+                link,
+                description,
+                pubDate: item.pubDate,
+                author: item.creator,
+                category: item.categories,
+            };
+        },
+        { concurrency: 3 }
     );
 
     return {
@@ -75,5 +79,5 @@ async function handler() {
         description: feed.description,
         item: items,
         language: 'en',
-    } as Data;
+    } satisfies Data;
 }

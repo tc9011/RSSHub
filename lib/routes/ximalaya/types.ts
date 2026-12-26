@@ -45,15 +45,24 @@ interface Track {
     shares: number;
     status: number;
     videoCover: string;
-    intro: string;
     labelList: string[];
     isTrailer: number;
+    desc?: string;
 }
 
 export interface TrackInfoResponse {
     msg: string;
     ret: number;
-    data: {
+    album: {
+        title: string;
+        nickname: string;
+        coverLarge: string;
+        introRich: string;
+        categoryName?: string;
+        isPaid: boolean;
+        isRecordDesc: boolean;
+    };
+    tracks: {
         list: Track[];
         pageId: number;
         pageSize: number;
@@ -67,50 +76,9 @@ export interface RichIntro {
     richIntro: string;
 }
 
-interface SubscriptInfo {
-    albumSubscriptValue: number;
-    url: string;
-}
-
-export interface Album {
-    anchorUid: number;
-    albumStatus: number;
-    showApplyFinishBtn: boolean;
-    showEditBtn: boolean;
-    showTrackManagerBtn: boolean;
-    showInformBtn: boolean;
-    cover: string;
-    albumTitle: string;
-    updateDate: string;
-    createDate: string;
-    playCount: number;
-    isPaid: boolean;
-    isFinished: number;
-    isSubscribe: boolean;
-    richIntro: string;
-    shortIntro: string;
-    detailRichIntro: string;
-    isPublic: boolean;
-    hasBuy: boolean;
-    vipType: number;
-    canCopyText: boolean;
-    subscribeCount: number;
-    sellingPoint: object;
-    personalDescription: string;
-    bigshotRecommend: string;
-    outline: string;
-    customTitle: string;
-    produceTeam: string;
-    recommendReason: string;
-    subscriptInfo: SubscriptInfo;
-    albumSubscript: number;
-    tags: string[];
-    categoryId: number;
-    ximiVipFreeType: number;
-    joinXimi: boolean;
-    freeExpiredTime: number;
-    categoryTitle: string;
-    anchorName: string;
-    albumSeoTitle: string;
-    visibleStatus: number;
+export interface MobileTrack {
+    play_path_64: string | null;
+    play_path_32: string | null;
+    play_path: string | null;
+    intro: string | null;
 }

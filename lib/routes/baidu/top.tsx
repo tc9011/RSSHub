@@ -1,4 +1,5 @@
 import { load } from 'cheerio';
+import type { Comment } from 'domhandler';
 import { renderToString } from 'hono/jsx/dom/server';
 
 import type { Route } from '@/types';
@@ -41,9 +42,9 @@ export const route: Route = {
     name: '热搜榜单',
     maintainers: ['xyqfer'],
     handler,
-    description: `| 热搜榜   | 小说榜 | 电影榜 | 电视剧榜 | 汽车榜 | 游戏榜 |
-| -------- | ------ | ------ | -------- | ------ | ------ |
-| realtime | novel  | movie  | teleplay | car    | game   |`,
+    description: `| 热搜榜   | 文娱榜            | 民生榜     | 财经榜  | 体育榜 | 国际榜           | 小说榜 | 电影榜 | 电视剧榜 |
+| -------- | ----------------- | ---------- | ------- | ------ | ---------------- | ------ | ------ | -------- |
+| realtime | new_entertainment | livelihood | finance | sports | internation_news | novel  | movie  | teleplay |`,
 };
 
 async function handler(ctx) {
@@ -53,12 +54,15 @@ async function handler(ctx) {
 
     const $ = load(response);
 
-    const { data } = JSON.parse(
-        $('#sanRoot')
-            .contents()
-            .filter((e) => e.nodeType === 8)
-            .prevObject[0].data.match(/s-data:(.*)/)[1]
-    );
+    const sDataMatch = $('#sanRoot')
+        .contents()
+        .toArray()
+        .find((e): e is Comment => e.nodeType === 8)
+        ?.data.match(/s-data:(.*)/);
+    if (!sDataMatch) {
+        throw new Error('Unable to find s-data in page');
+    }
+    const { data } = JSON.parse(sDataMatch[1]);
 
     const items = data.cards[0].content.map((item) => ({
         title: item.word,
