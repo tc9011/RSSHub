@@ -27,8 +27,8 @@ export const route: Route = {
     handler,
 };
 
-async function handler() {
-    const { cards: popularCards } = await extractMiniCards('div.popular-articles > div.mini-card-grid article.mini-card.module.module-article');
+async function handler(): Promise<Data> {
+    const { cards: popularCards } = await extractMiniCards('main > div.post-slider article.mini-card.module.module-article');
     const items = await processWithWp(popularCards, true);
     return {
         title: 'Popular this month',
@@ -38,5 +38,5 @@ async function handler() {
         language: 'en',
         logo: `${rootUrl}/favicon.ico`,
         icon: `${rootUrl}/favicon.ico`,
-    } as Data;
+    };
 }

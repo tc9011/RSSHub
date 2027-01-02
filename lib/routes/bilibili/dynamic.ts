@@ -6,12 +6,15 @@ import type { Route } from '@/types';
 import { ViewType } from '@/types';
 import cache from '@/utils/cache';
 import got from '@/utils/got';
-import { parseDuration } from '@/utils/helpers';
-import { parseDate } from '@/utils/parse-date';
+import { isWorker } from '@/utils/is-worker';
+import logger from '@/utils/logger';
 import { fallback, queryToBoolean } from '@/utils/readable-social';
+import { parseDate, parseDuration } from '@/utils/time';
 
 import type { BilibiliWebDynamicResponse, Item2, Modules } from './api-interface';
 import cacheIn from './cache';
+import { getDesktopFeed } from './desktop-feed';
+import { askUnlessRefused, assertAnswered } from './refusal';
 import utils, { getLiveUrl, getVideoUrl } from './utils';
 
 export const route: Route = {
@@ -38,14 +41,14 @@ export const route: Route = {
             {
                 name: 'BILIBILI_COOKIE_*',
                 optional: true,
-                description: `如果没有此配置，那么必须开启 puppeteer 支持；BILIBILI_COOKIE_{uid}: 用于用户关注动态系列路由，对应 uid 的 b 站用户登录后的 Cookie 值，\`{uid}\` 替换为 uid，如 \`BILIBILI_COOKIE_2267573\`，获取方式：
+                description: `如果没有此配置，那么必须开启 Playwright 支持；BILIBILI_COOKIE_{uid}: 用于用户关注动态系列路由，对应 uid 的 b 站用户登录后的 Cookie 值，\`{uid}\` 替换为 uid，如 \`BILIBILI_COOKIE_2267573\`，获取方式：
 1.  打开 [https://api.vc.bilibili.com/dynamic_svr/v1/dynamic_svr/dynamic_new?uid=0&type=8](https://api.vc.bilibili.com/dynamic_svr/v1/dynamic_svr/dynamic_new?uid=0&type=8)
 2.  打开控制台，切换到 Network 面板，刷新
 3.  点击 dynamic_new 请求，找到 Cookie
 4.  视频和专栏，UP 主粉丝及关注只要求 \`SESSDATA\` 字段，动态需复制整段 Cookie`,
             },
         ],
-        requirePuppeteer: false,
+        requirePuppeteer: true,
         antiCrawler: false,
         supportBT: false,
         supportPodcast: false,
@@ -285,21 +288,41 @@ async function handler(ctx) {
         return body;
     };
 
-    let body: BilibiliWebDynamicResponse;
+    const getWebFeed = async () => {
+        let body: BilibiliWebDynamicResponse;
 
-    const cookie = (await cacheIn.getCookie()) as string;
-    body = await getDynamic(cookie);
-
-    if (body?.code === -352) {
-        const cookie = (await cacheIn.getCookie(true)) as string;
+        const cookie = await cacheIn.getCookie();
         body = await getDynamic(cookie);
 
         if (body?.code === -352) {
-            cache.set('bili-cookie', '');
-            throw new CaptchaError('遇到源站风控校验，请稍后再试');
+            const cookie = await cacheIn.getCookie(true);
+            body = await getDynamic(cookie);
+
+            if (body?.code === -352) {
+                cache.set('bili-cookie', '');
+                throw new CaptchaError('遇到源站风控校验，请稍后再试');
+            }
         }
+        if (!isWorker) {
+            assertAnswered(body, 'fetching the web feed');
+            if (!body.data?.items) {
+                throw new Error('The answer of the web feed has no list of posts');
+            }
+        }
+        return body?.data?.items;
+    };
+
+    let items: Item2[];
+    try {
+        items = await askUnlessRefused('web-feed', getWebFeed);
+    } catch (error) {
+        // Workers send a refused request again by their browser (see playwright-fetch.ts), and its answer is final
+        if (isWorker) {
+            throw error;
+        }
+        logger.warn(`[bilibili/dynamic] web feed failed, trying the desktop feed: ${error}`);
+        items = await getDesktopFeed(uid, offset);
     }
-    const items = (body as BilibiliWebDynamicResponse)?.data?.items;
 
     let author = items[0]?.modules?.module_author?.name;
     let face = items[0]?.modules?.module_author?.face;
@@ -346,19 +369,15 @@ async function handler(ctx) {
                             const emoji = node.emoji;
                             description = description.replaceAll(
                                 emoji.text,
-                                `<img alt="${emoji.text}" src="${emoji.icon_url}" style="margin: -1px 1px 0px; display: inline-block; width: 20px; height: 20px; vertical-align: text-bottom;" title="" referrerpolicy="no-referrer">`
+                                () => `<img alt="${emoji.text}" src="${emoji.icon_url}" style="margin: -1px 1px 0px; display: inline-block; width: 20px; height: 20px; vertical-align: text-bottom;" title="">`
                             );
                         }
                         // 处理转发带图评论的情况
                         if (node?.pics?.length) {
                             const { pics, text } = node;
-                            description = description.replaceAll(
-                                text,
+                            description = description.replaceAll(text, () =>
                                 pics
-                                    .map(
-                                        (pic) =>
-                                            `<img alt="${text}" src="${pic.src}" style="margin: 0px 0px 0px; display: inline-block; width: ${pic.width}px; height: ${pic.height}px; vertical-align: text-bottom;" title="" referrerpolicy="no-referrer">`
-                                    )
+                                    .map((pic) => `<img alt="${text}" src="${pic.src}" style="margin: 0px 0px 0px; display: inline-block; width: ${pic.width}px; height: ${pic.height}px; vertical-align: text-bottom;" title="">`)
                                     .join('<br>')
                             );
                         }

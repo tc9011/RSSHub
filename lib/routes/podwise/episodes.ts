@@ -1,14 +1,8 @@
 import { load } from 'cheerio';
-import dayjs from 'dayjs';
-import duration from 'dayjs/plugin/duration.js';
 
-import type { Route } from '@/types';
-import cache from '@/utils/cache';
-import ofetch from '@/utils/ofetch'; // 统一使用的请求库
-import { parseDate } from '@/utils/parse-date';
-import timezone from '@/utils/timezone';
-
-dayjs.extend(duration);
+import type { DataItem, Route } from '@/types';
+import ofetch from '@/utils/ofetch';
+import { parseDate, parseDuration } from '@/utils/time';
 
 export const route: Route = {
     path: '/explore/:type',
@@ -22,100 +16,51 @@ export const route: Route = {
     ],
     name: 'Episodes',
     maintainers: ['lyling'],
-    handler: async (ctx) => {
-        const type = ctx.req.param('type');
-        const link = `https://podwise.ai/explore/${type}`;
-        const response = await ofetch(link);
-        const $ = load(response);
-        const content = $('#navigator').next();
-        // header/[div => content]/footer, content>div(2)>h1
-        const title = content.find('h1').first().text();
-        const description = content.find('p').eq(1).text();
-
-        const list = content
-            .find('.group')
-            .toArray()
-            .map((item) => {
-                item = $(item);
-                const link = item.find('a').first().attr('href');
-                const description = item.find('p').first().text();
-                const pubDate = item.find('a').next().children('span').text();
-
-                return {
-                    link: `https://podwise.ai${link}`,
-                    description,
-                    pubDate: timezone(parseDate(pubDate, 'DD MMM YYYY', 'en'), 8),
-                };
-            });
-
-        const items = await Promise.all(
-            list.map((item) =>
-                cache.tryGet(item.link, async () => {
-                    const response = await ofetch(item.link);
-                    const $ = load(response);
-
-                    item.description = $('summary').first().html();
-
-                    // duration
-                    const $cover = $('img[alt="Podcast cover"]').eq(1);
-                    const $duration = $cover.next().find('span').eq(2);
-
-                    const nextData = JSON.parse(
-                        $('script:contains("podName")')
-                            .first()
-                            .text()
-                            .match(/self\.__next_f\.push\((.+)\)/)?.[1] ?? ''
-                    );
-                    const podcastData = JSON.parse(nextData[1].slice(2))[1][3].children[3].episode;
-
-                    // rss feed
-                    item.title = podcastData.title;
-                    item.author = podcastData.podName;
-
-                    // podcast feed
-                    item.itunes_item_image = podcastData.cover;
-                    item.itunes_duration = parseDuration($duration.text());
-                    item.enclosure_url = podcastData.link;
-                    // item.enclosure_length: nothing can convert to.
-                    item.enclosure_type = toEnclosureType(podcastData.linkType);
-
-                    return item;
-                })
-            )
-        );
-
-        return {
-            title,
-            description,
-            link,
-            item: items,
-        };
-    },
+    handler,
 };
 
-function parseDuration(durationStr) {
-    const matches = durationStr.match(/(\d+h)?(\d+m)?/);
-    const hours = matches[1] ? Number.parseInt(matches[1]) : 0;
-    const minutes = matches[2] ? Number.parseInt(matches[2]) : 0;
+async function handler(ctx) {
+    const type = ctx.req.param('type');
+    const link = `https://podwise.ai/explore/${type}`;
+    const response = await ofetch(link);
+    const $ = load(response);
 
-    // 使用 dayjs 的 duration 创建持续时间对象
-    return dayjs
-        .duration({
-            hours,
-            minutes,
-        })
-        .asSeconds();
+    // Episode pages reject automated requests, so the feed is built from the listing page:
+    // cards with a summary on /explore/latest, plain rows on /explore/all.
+    const items = $('main a[href^="/episodes/"]')
+        .toArray()
+        .map((el): DataItem => {
+            const a = $(el);
+            const $el = a.closest('article, li');
+            const datetime = $el.find('time').attr('datetime');
+            const summary = $el.find('.ec-sum');
+            summary.find('.ai').remove();
+
+            return {
+                title: a.text(),
+                link: new URL(a.attr('href')!, link).href,
+                author: $el.find('.ec-show b, .sh').text(),
+                pubDate: datetime ? parseDate(datetime) : undefined,
+                category: $el
+                    .find('.kw li')
+                    .toArray()
+                    .map((tag) => $(tag).text()),
+                description: summary.html() ?? undefined,
+                itunes_item_image: $el.find('img.ep-art').attr('src'),
+                itunes_duration: toSeconds($el.find('.dur').text()),
+            };
+        });
+
+    return {
+        title: $('meta[property="og:title"]').attr('content') ?? 'Podwise',
+        description: $('meta[name="description"]').attr('content'),
+        link,
+        item: items,
+    };
 }
 
-function toEnclosureType(linkType: string): string {
-    switch (linkType) {
-        case 'mp3':
-            return 'audio/mpeg';
-        case 'm4a':
-            return 'audio/x-m4a';
-        case 'mp4':
-            return 'video/mp4';
-        default:
-            return linkType;
-    }
+// The site mixes `00:27:55` with `1 h 9 min`.
+function toSeconds(duration: string): number | undefined {
+    const match = /^(?:(\d+) h)? ?(?:(\d+) min)?$/.exec(duration.trim());
+    return match?.[0] ? Number(match[1] ?? 0) * 3600 + Number(match[2] ?? 0) * 60 : parseDuration(duration);
 }

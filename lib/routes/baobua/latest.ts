@@ -4,7 +4,7 @@ import type { Route } from '@/types';
 import cache from '@/utils/cache';
 import got from '@/utils/got';
 
-import loadArticle from './article';
+import { loadArticle } from './article';
 import { SUB_NAME_PREFIX, SUB_URL } from './const';
 
 export const route: Route = {
@@ -22,14 +22,14 @@ export const route: Route = {
     },
     radar: [
         {
-            source: ['baobua.com/'],
+            source: ['baobua.net/'],
             target: '',
         },
     ],
     name: 'Latest',
     maintainers: ['AiraNadih'],
     handler,
-    url: 'baobua.com/',
+    url: 'baobua.net/',
 };
 
 async function handler() {
@@ -53,7 +53,7 @@ async function handler() {
                     }
                     return cache.tryGet(link, () => loadArticle(link));
                 })
-                .filter(Boolean)
+                .filter((entry): entry is NonNullable<typeof entry> => Boolean(entry))
         ),
     };
 }

@@ -1,4 +1,4 @@
-FROM node:24-bookworm AS dep-builder
+FROM node:26-trixie AS dep-builder
 # Here we use the non-slim image to provide build-time deps (compilers and python), thus no need to install later.
 # This effectively speeds up qemu-based cross-build.
 
@@ -8,45 +8,45 @@ WORKDIR /app
 ARG USE_CHINA_NPM_REGISTRY=0
 RUN \
     set -ex && \
+    npm install -g corepack@latest && \
     corepack enable pnpm && \
     if [ "$USE_CHINA_NPM_REGISTRY" = 1 ]; then \
         echo 'use npm mirror' && \
         npm config set registry https://registry.npmmirror.com && \
-        yarn config set registry https://registry.npmmirror.com && \
         pnpm config set registry https://registry.npmmirror.com ; \
     fi;
 
 COPY ./tsconfig.json /app/
 COPY ./patches /app/patches
+COPY ./pnpm-workspace.yaml /app/
 COPY ./pnpm-lock.yaml /app/
 COPY ./package.json /app/
 
-# lazy install Chromium to avoid cache miss, only install production dependencies to minimize the image size
+# Lazy install Chromium to avoid cache miss, only install production dependencies to minimize the image size.
 RUN \
     set -ex && \
-    export PUPPETEER_SKIP_DOWNLOAD=true && \
+    export PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=true && \
     pnpm install --frozen-lockfile && \
     pnpm rb
 
 # ---------------------------------------------------------------------------------------------------------------------
 
-FROM debian:bookworm-slim AS dep-version-parser
+FROM debian:trixie-slim AS dep-version-parser
 # This stage is necessary to limit the cache miss scope.
 # With this stage, any modification to package.json won't break the build cache of the next two stages as long as the
 # version unchanged.
-# node:24-bookworm-slim is based on debian:bookworm-slim so this stage would not cause any additional download.
+# node:26-trixie-slim is based on debian:trixie-slim so this stage would not cause any additional download.
 
 WORKDIR /ver
 COPY ./package.json /app/
 RUN \
     set -ex && \
-    grep -Po '(?<="rebrowser-puppeteer": ")[^\s"]*(?=")' /app/package.json | tee /ver/.puppeteer_version && \
     grep -Po '(?<="@vercel/nft": ")[^\s"]*(?=")' /app/package.json | tee /ver/.nft_version && \
     grep -Po '(?<="fs-extra": ")[^\s"]*(?=")' /app/package.json | tee /ver/.fs_extra_version
 
 # ---------------------------------------------------------------------------------------------------------------------
 
-FROM node:24-bookworm-slim AS docker-minifier
+FROM node:26-trixie-slim AS docker-minifier
 # The stage is used to further reduce the image size by removing unused files.
 
 WORKDIR /minifier
@@ -55,13 +55,12 @@ COPY --from=dep-version-parser /ver/* /minifier/
 ARG USE_CHINA_NPM_REGISTRY=0
 RUN \
     set -ex && \
-    if [ "$USE_CHINA_NPM_REGISTRY" = 1 ]; then \
-        npm config set registry https://registry.npmmirror.com && \
-        yarn config set registry https://registry.npmmirror.com && \
-        pnpm config set registry https://registry.npmmirror.com ; \
-    fi; \
     npm install -g corepack@latest && \
     corepack enable pnpm && \
+    if [ "$USE_CHINA_NPM_REGISTRY" = 1 ]; then \
+        npm config set registry https://registry.npmmirror.com && \
+        pnpm config set registry https://registry.npmmirror.com ; \
+    fi; \
     pnpm add @vercel/nft@$(cat .nft_version) fs-extra@$(cat .fs_extra_version) --save-prod
 
 COPY . /app
@@ -71,7 +70,7 @@ WORKDIR /app
 RUN \
     set -ex && \
     pnpm build && \
-    rm -rf /app/lib && \
+    rm -rf /app/lib /app/assets/build && \
     cp /app/scripts/docker/minify-docker.js /minifier/ && \
     export PROJECT_ROOT=/app && \
     node /minifier/minify-docker.js && \
@@ -83,40 +82,74 @@ RUN \
 
 # ---------------------------------------------------------------------------------------------------------------------
 
-FROM node:24-bookworm-slim AS chromium-downloader
+FROM debian:trixie-slim AS chromium-downloader
 # This stage is necessary to improve build concurrency and minimize the image size.
-# Yeah, downloading Chromium never needs those dependencies below.
 
-WORKDIR /app
-COPY ./.puppeteerrc.cjs /app/
-COPY --from=dep-version-parser /ver/.puppeteer_version /app/.puppeteer_version
+ADD https://brave-browser-apt-release.s3.brave.com/dists/stable/InRelease /tmp/InRelease
 
-ARG TARGETPLATFORM
-ARG USE_CHINA_NPM_REGISTRY=0
-ARG PUPPETEER_SKIP_DOWNLOAD=1
-# The official recommended way to use Puppeteer on x86(_64) is to use the bundled Chromium from Puppeteer:
-# https://pptr.dev/faq#q-why-doesnt-puppeteer-vxxx-workwith-chromium-vyyy
+ARG PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1
+
 RUN \
     set -ex ; \
-    if [ "$PUPPETEER_SKIP_DOWNLOAD" = 0 ] && [ "$TARGETPLATFORM" = 'linux/amd64' ]; then \
-        if [ "$USE_CHINA_NPM_REGISTRY" = 1 ]; then \
-            npm config set registry https://registry.npmmirror.com && \
-            yarn config set registry https://registry.npmmirror.com && \
-            pnpm config set registry https://registry.npmmirror.com ; \
-        fi; \
-        echo 'Downloading Chromium...' && \
-        unset PUPPETEER_SKIP_DOWNLOAD && \
-        corepack enable pnpm && \
-        pnpm --allow-build=rebrowser-puppeteer add rebrowser-puppeteer@$(cat /app/.puppeteer_version) --save-prod && \
-        pnpm rb && \
-        pnpx rebrowser-puppeteer browsers install chrome ; \
-    else \
-        mkdir -p /app/node_modules/.cache/puppeteer ; \
+    mkdir -p /opt/brave.com/brave-origin ; \
+    if [ "$PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD" = 0 ]; then \
+        apt-get update && \
+        apt-get install -yq --no-install-recommends ca-certificates curl && \
+        curl -fsSLo /usr/share/keyrings/brave-browser-archive-keyring.gpg https://brave-browser-apt-release.s3.brave.com/brave-browser-archive-keyring.gpg && \
+        curl -fsSLo /etc/apt/sources.list.d/brave-browser.sources https://brave-browser-apt-release.s3.brave.com/brave-browser.sources && \
+        apt-get update && \
+        cd /tmp && \
+        apt-get download brave-origin && \
+        dpkg-deb -x brave-origin_*.deb / && \
+        cd /opt/brave.com/brave-origin && \
+        find locales -type f ! -name en-US.pak -delete && \
+        find resources/brave_extension/_locales -mindepth 1 -maxdepth 1 ! -name en_US -exec rm -rf {} + && \
+        rm -rf MEIPreload apparmor.d chrome-management-service cron default-app-block libqt*_shim.so product_logo_* *_200_percent.pak ; \
     fi;
 
 # ---------------------------------------------------------------------------------------------------------------------
 
-FROM node:24-bookworm-slim AS app
+FROM docker-minifier AS bun-minifier
+# This stage and the next one are only built for the image that runs on Bun: docker build --target app-bun .
+
+COPY ./scripts/docker/drop-bun-exports.mjs /minifier/
+# Unlike Node.js, Bun downloads a package that is missing from npm and runs it, unless it is told not to
+RUN \
+    set -ex && \
+    node /minifier/drop-bun-exports.mjs /app && \
+    printf '[install]\nauto = "disable"\n' > /app/bunfig.toml
+
+# ---------------------------------------------------------------------------------------------------------------------
+
+FROM oven/bun:1-slim AS app-bun
+# On x86-64 this image has Bun's baseline build, which also runs on processors without AVX2.
+
+LABEL org.opencontainers.image.authors="https://github.com/DIYgod/RSSHub"
+
+ENV NODE_ENV=production
+ENV TZ=Asia/Shanghai
+
+WORKDIR /app
+
+RUN \
+    set -ex && \
+    apt-get update && \
+    apt-get install -yq --no-install-recommends \
+        dumb-init git curl \
+    && \
+    rm -rf /var/lib/apt/lists/*
+
+COPY --from=bun-minifier /app /app
+
+EXPOSE 1200
+ENTRYPOINT ["dumb-init", "--"]
+
+CMD ["bun", "--max-http-header-size=32768", "dist/index.mjs"]
+
+# ---------------------------------------------------------------------------------------------------------------------
+
+# The default image has to stay the last stage
+FROM node:26-trixie-slim AS app
 
 LABEL org.opencontainers.image.authors="https://github.com/DIYgod/RSSHub"
 
@@ -126,60 +159,54 @@ ENV TZ=Asia/Shanghai
 WORKDIR /app
 
 # install deps first to avoid cache miss or disturbing buildkit to build concurrently
-ARG TARGETPLATFORM
-ARG PUPPETEER_SKIP_DOWNLOAD=1
-# https://pptr.dev/troubleshooting#chrome-headless-doesnt-launch-on-unix
-# https://github.com/puppeteer/puppeteer/issues/7822
-# https://www.debian.org/releases/bookworm/amd64/release-notes/ch-information.en.html#noteworthy-obsolete-packages
-# The official recommended way to use Puppeteer on arm/arm64 is to install Chromium from the distribution repositories:
-# https://github.com/puppeteer/puppeteer/blob/07391bbf5feaf85c191e1aa8aa78138dce84008d/packages/puppeteer-core/src/node/BrowserFetcher.ts#L128-L131
-# Dependencies of puppeteer-real-browser: xvfb, procps
+ARG PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1
+
 RUN \
     set -ex && \
     apt-get update && \
     apt-get install -yq --no-install-recommends \
-        dumb-init git curl \
+        dumb-init git curl libjemalloc2 \
     ; \
-    if [ "$PUPPETEER_SKIP_DOWNLOAD" = 0 ]; then \
-        if [ "$TARGETPLATFORM" = 'linux/amd64' ]; then \
-            apt-get install -yq --no-install-recommends \
-                ca-certificates fonts-liberation wget xdg-utils \
-                libasound2 libatk-bridge2.0-0 libatk1.0-0 libatspi2.0-0 libcairo2 libcups2 libdbus-1-3 libdrm2 \
-                libexpat1 libgbm1 libglib2.0-0 libnspr4 libnss3 libpango-1.0-0 libx11-6 libxcb1 libxcomposite1 \
-                libxdamage1 libxext6 libxfixes3 libxkbcommon0 libxrandr2 \
-            ; \
-        else \
-            apt-get install -yq --no-install-recommends \
-                chromium \
-            && \
-            echo "CHROMIUM_EXECUTABLE_PATH=$(which chromium)" | tee /app/.env ; \
-        fi; \
+    if [ "$PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD" = 0 ]; then \
         apt-get install -yq --no-install-recommends \
-            xvfb procps \
-        ; \
+            ca-certificates fonts-liberation \
+            libasound2t64 libatk-bridge2.0-0t64 libatk1.0-0t64 libatspi2.0-0t64 libcairo2 libcups2t64 libdbus-1-3 libdrm2 \
+            libexpat1 libgbm1 libglib2.0-0t64 libnspr4 libnss3 libpango-1.0-0 libx11-6 libxcb1 libxcomposite1 \
+            libxdamage1 libxext6 libxfixes3 libxkbcommon0 libxrandr2 \
+            xvfb \
+        && \
+        rm -f /usr/lib/*/libLLVM*.so* /usr/lib/*/libgallium*.so /usr/lib/*/libz3.so* ; \
     fi; \
     rm -rf /var/lib/apt/lists/*
 
-COPY --from=chromium-downloader /app/node_modules/.cache/puppeteer /app/node_modules/.cache/puppeteer
+COPY --from=chromium-downloader /opt/brave.com /opt/brave.com
 
 RUN \
     set -ex && \
-    if [ "$PUPPETEER_SKIP_DOWNLOAD" = 0 ] && [ "$TARGETPLATFORM" = 'linux/amd64' ]; then \
-        echo 'Verifying Chromium installation...' && \
-        _chrome_path=$(find /app/node_modules/.cache/puppeteer/chrome/ -name chrome -xtype f -executable | head -n1) && \
-        echo "CHROMIUM_EXECUTABLE_PATH=$_chrome_path" | tee /app/.env && \
-        if ldd "$_chrome_path" | grep "not found"; then \
-            echo "!!! Chromium has unmet shared libs !!!" && \
+    if [ "$PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD" = 0 ]; then \
+        echo 'Verifying browser installation...' && \
+        _chrome_path=/opt/brave.com/brave-origin/brave && \
+        printf '%s\n' '#!/bin/sh' \
+            'for a; do shift; case $a in --enable-features=*) a=$a,WebGLBalancedFingerprintingProtection ;; esac; set -- "$@" "$a"; done' \
+            "exec $_chrome_path --use-angle=swiftshader --webrtc-ip-handling-policy=disable_non_proxied_udp \"\$@\"" | tee /usr/local/bin/brave && \
+        chmod +x /usr/local/bin/brave && \
+        printf 'CHROMIUM_EXECUTABLE_PATH=/usr/local/bin/brave\nPLAYWRIGHT_HEADLESS=false\nDISPLAY=:99\n' | tee /app/.env && \
+        if ldd "$_chrome_path" /usr/bin/Xvfb | grep "not found"; then \
+            echo "!!! The browser has unmet shared libs !!!" && \
             exit 1 ; \
         else \
-            echo "Awesome! All shared libs are met!" ; \
+            echo "Awesome! All shared libs are met!" && \
+            brave --version ; \
         fi; \
     fi;
 
+COPY ./scripts/docker/xvfb.sh /usr/local/bin/xvfb.sh
 COPY --from=docker-minifier /app /app
 
+ENV LD_PRELOAD=libjemalloc.so.2
+
 EXPOSE 1200
-ENTRYPOINT ["dumb-init", "--"]
+ENTRYPOINT ["dumb-init", "--", "xvfb.sh"]
 
 CMD ["npm", "run", "start"]
 
@@ -194,7 +221,7 @@ CMD ["npm", "run", "start"]
 #     apt-file \
 # && \
 # apt-file update && \
-# ldd $(find /app/node_modules/.cache/puppeteer/ -name chrome -type f) | grep -Po "\S+(?= => not found)" | \
+# ldd /opt/brave.com/brave-origin/brave | grep -Po "\S+(?= => not found)" | \
 # sed 's/\./\\./g' | awk '{print $1"$"}' | apt-file search -xlf - | grep ^lib | \
 # xargs -d '\n' -- \
 #     apt-get install -yq --no-install-recommends \

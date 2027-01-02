@@ -1,10 +1,11 @@
 import { load } from 'cheerio';
+import pMap from 'p-map';
 
 import InvalidParameterError from '@/errors/types/invalid-parameter';
-import type { Route } from '@/types';
+import type { Data, Route } from '@/types';
 import cache from '@/utils/cache';
 import ofetch from '@/utils/ofetch';
-import { parseDate } from '@/utils/parse-date';
+import { parseDate } from '@/utils/time';
 
 const categories = {
     all: {
@@ -44,8 +45,7 @@ const categories = {
         zh: { name: '招生专区', path: 'news_category/topictopic4683' },
     },
 };
-
-const handler = async (ctx) => {
+const handler = async (ctx): Promise<Data> => {
     const lang = ctx.req.param('lang') ?? 'en';
     const category = ctx.req.param('category') ?? 'all';
 
@@ -55,7 +55,7 @@ const handler = async (ctx) => {
     }
 
     // Validate category parameter
-    if (!categories[category]) {
+    if (!Object.hasOwn(categories, category)) {
         throw new InvalidParameterError(`Invalid category: ${category}. Please refer to the category table in the documentation.`);
     }
 
@@ -74,7 +74,7 @@ const handler = async (ctx) => {
         .map((item) => {
             const $item = $(item);
             const link = $item.find('.a-links-block').attr('href');
-            const title = $item.find('.card-title').text().trim();
+            const title = $item.find('.card-title').text();
             const categoryTags = $item
                 .find('.tag-group .tag')
                 .toArray()
@@ -90,29 +90,25 @@ const handler = async (ctx) => {
         .filter((item) => item.link);
 
     // Fetch full article content for each item
-    const items = await Promise.all(
-        list.map((item) =>
-            cache.tryGet(item.link!, async () => {
+    const items = await pMap(
+        list,
+        async (item) => {
+            const detail = await cache.tryGet(`xjtlu:news:detail:v4:${item.link}`, async () => {
                 const articleResponse = await ofetch(item.link!);
                 const $article = load(articleResponse);
-
-                const fullContent = $article('.post_content').html();
-                const articleDate = $article('.edited-view .date, p.date').first().text().trim();
-
-                // Parse date based on language
-                // English: "21 Jan 2026" with 'en' locale for month name recognition
-                // Chinese: "2026年01月20日" - numeric format, no locale needed
-                const pubDate = articleDate ? parseDate(articleDate, lang === 'en' ? 'DD MMM YYYY' : 'YYYY年MM月DD日', lang === 'en' ? 'en' : undefined) : undefined;
-
+                const articleDate = $article('.edited-view .date, p.date').text();
+                const modified = $article('meta[property="article:modified_time"]').attr('content');
                 return {
-                    title: item.title,
-                    link: item.link!,
-                    category: item.category,
-                    description: fullContent || undefined,
-                    pubDate,
+                    description: $article('.post_content').html(),
+                    // English: "21 Jan 2026" with 'en' locale for month name recognition
+                    // Chinese: "2026年01月20日" - numeric format, no locale needed
+                    pubDate: lang === 'en' ? parseDate(articleDate, 'DD MMM YYYY') : parseDate(articleDate, 'YYYY年MM月DD日'),
+                    updated: modified ? parseDate(modified) : undefined,
                 };
-            })
-        )
+            });
+            return { ...item, ...detail };
+        },
+        { concurrency: 3, stopOnError: false }
     );
 
     const categoryTitle = categories[category][lang].name;
@@ -126,7 +122,7 @@ const handler = async (ctx) => {
         icon: iconUrl,
         logo: iconUrl,
         item: items,
-        lang: lang === 'en' ? 'en' : 'zh-CN',
+        language: lang === 'en' ? 'en' : 'zh-CN',
     };
 };
 

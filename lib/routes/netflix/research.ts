@@ -2,7 +2,7 @@ import { load } from 'cheerio';
 
 import type { Route } from '@/types';
 import ofetch from '@/utils/ofetch';
-import { parseDate } from '@/utils/parse-date';
+import { parseDate } from '@/utils/time';
 
 export const route: Route = {
     path: '/research',
@@ -19,32 +19,6 @@ export const route: Route = {
     url: 'research.netflix.com/',
 };
 
-const resolveArticle = (data, store) => {
-    if (data === null) {
-        return data;
-    }
-
-    if (typeof data !== 'object') {
-        return data;
-    }
-
-    if (Array.isArray(data)) {
-        return data.map((item) => resolveArticle(item, store));
-    }
-
-    if (data.type === 'id') {
-        const id = data.id;
-        const target = store[id];
-        return target === undefined ? null : resolveArticle(target, store);
-    }
-
-    const out = Array.isArray(data) ? [] : {};
-    for (const [k, v] of Object.entries(data)) {
-        out[k] = resolveArticle(v, store);
-    }
-    return out;
-};
-
 async function handler() {
     const baseUrl = 'https://research.netflix.com';
     const link = `${baseUrl}/archive`;
@@ -52,35 +26,32 @@ async function handler() {
 
     const $ = load(response);
     const nextData = JSON.parse($('#__NEXT_DATA__').text());
-    const store = nextData.props.pageProps.serverState.apollo.data;
 
-    const list = Object.values(store.ROOT_QUERY)
-        .map((value) => resolveArticle(value, store))
-        .flatMap((i) => i.items);
+    const list = Object.values<any>(nextData.props.pageProps.content.Archive.data).flatMap((collection) => collection.items);
 
     const seen = new Set();
     const items = list
         .filter((item) => {
-            const title = item.title.trim();
-            if (seen.has(title)) {
+            if (!item.link || seen.has(item.link)) {
                 return false;
             }
-            seen.add(title);
+            seen.add(item.link);
             return true;
         })
         .map((item) => ({
             title: item.title,
             description: item.description,
             link: item.link,
-            pubDate: (item.date ?? item.startDate) ? parseDate(item.date ?? item.startDate) : undefined,
-            category: item.tags?.json,
+            guid: item.link,
+            pubDate: item.date ? parseDate(item.date) : undefined,
+            category: item.tags,
             image: item.image?.url,
         }));
 
     return {
         title: $('head title').text(),
         link,
-        image: `${link}/favicon.ico`,
+        image: `${baseUrl}/favicon.ico`,
         item: items,
     };
 }

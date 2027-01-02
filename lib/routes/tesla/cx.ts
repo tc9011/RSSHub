@@ -1,12 +1,17 @@
 import { load } from 'cheerio';
 
-import type { Route } from '@/types';
+import type { Language, Route } from '@/types';
 import cache from '@/utils/cache';
 import got from '@/utils/got';
-import { parseDate } from '@/utils/parse-date';
+import { getRouteLimit } from '@/utils/route-limit';
+import { parseDate } from '@/utils/time';
 
 import { renderDescription } from './templates/description';
 
+const rootUrl = 'https://cx.tesla.cn';
+const rootApiUrl = 'https://community-api.tesla.cn';
+const rootMediaApi = 'https://china-community-app.tesla.cn';
+const mediaToUrl = (media: string) => new URL(`community-media/${media}`, rootMediaApi).href;
 export const route: Route = {
     path: '/cx/:category?/:city?',
     categories: ['shopping'],
@@ -27,7 +32,7 @@ export const route: Route = {
 | -------- | ---- | ---- | -------- |
 
 ::: tip
-  分类为 **充电免停** 时，城市参数不起作用
+分类为 **充电免停** 时，城市参数不起作用
 :::
 
 <details>
@@ -98,24 +103,17 @@ export const route: Route = {
 
 | 曲阜 | 郴州 | 济源 | 兴义 |
 | ---- | ---- | ---- | ---- |
+
 </details>`,
 };
 
 async function handler(ctx) {
     const { category, city } = ctx.req.param();
-    const limit = ctx.req.query('limit') ? Number.parseInt(ctx.req.query('limit'), 10) : 10;
-
-    const rootUrl = 'https://cx.tesla.cn';
-    const rootApiUrl = 'https://community-api.tesla.cn';
-    const rootMediaApi = 'https://china-community-app.tesla.cn';
+    const limit = getRouteLimit(ctx, 10);
 
     const currentUrl = new URL(`user-right/list${category ? `/${category}` : ''}`, rootUrl).href;
     const apiUrl = new URL('api/voucherpackage/merchant', rootApiUrl).href;
     const apiCategoryUrl = new URL('api/category', rootApiUrl).href;
-
-    const categoryToUrl = (category) => new URL(`user-right/list/${category}`, rootUrl).href;
-    const mediaToUrl = (media) => new URL(`community-media/${media}`, rootMediaApi).href;
-
     const { data: categoryResponse } = await got(apiCategoryUrl, {
         searchParams: {
             type: 2,
@@ -129,7 +127,7 @@ async function handler(ctx) {
             pageSize: limit,
             pageNumber: 0,
             benefitCategoryId: categoryObject?.id ?? undefined,
-            category: categoryObject ? undefined : category === '充电免停' ? 2 : undefined,
+            category: !categoryObject && category === '充电免停' ? 2 : undefined,
             city,
         },
     });
@@ -144,7 +142,7 @@ async function handler(ctx) {
                       alt: item.venueName ?? item.title,
                   }
                 : undefined,
-            description: item.description?.replaceAll(/\["|"]/g, '') ?? undefined,
+            description: item.description?.replaceAll(/\["|"\]/g, '') ?? undefined,
             data: item.parkingLocationId
                 ? {
                       title: item.venueName ?? item.title,
@@ -152,7 +150,6 @@ async function handler(ctx) {
                       description: `充电停车减免${item.parkingVoucherValue}小时`,
                   }
                 : undefined,
-            categoryToUrl,
             mediaToUrl,
         }),
         category: item.categories,
@@ -181,7 +178,6 @@ async function handler(ctx) {
                 item.title = data.title ?? item.title;
                 item.description = renderDescription({
                     data,
-                    categoryToUrl,
                     mediaToUrl,
                 });
                 item.author = data.merchants ? data.merchants.map((a) => a.name).join('/') : undefined;
@@ -199,19 +195,19 @@ async function handler(ctx) {
 
     const author = $('title').text();
     const description = `${city ?? ''}${category ?? ''}`;
-    const icon = new URL($('link[rel="icon"]').prop('href'), rootUrl).href;
+    const icon = new URL($('link[rel="icon"]').prop('href')!, rootUrl).href;
+    const language = $('html').prop('lang') as Language;
 
     return {
         item: items,
         title: `${author}权益中心${description ? ` - ${description}` : ''}`,
         link: currentUrl,
         description,
-        language: $('html').prop('lang'),
+        language,
         image: $('meta[property="og:image"]').prop('content'),
         icon,
         logo: icon,
         subtitle: description,
         author,
-        allowEmpty: true,
     };
 }

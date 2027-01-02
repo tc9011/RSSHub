@@ -1,10 +1,10 @@
 import { load } from 'cheerio';
+import pMap from 'p-map';
 
 import type { Data, DataItem, Route } from '@/types';
 import cache from '@/utils/cache';
 import ofetch from '@/utils/ofetch';
-import { parseDate } from '@/utils/parse-date';
-import timezone from '@/utils/timezone';
+import { parseDate } from '@/utils/time';
 
 const parseContent = (htmlString) => {
     const $ = load(htmlString);
@@ -16,13 +16,13 @@ const parseContent = (htmlString) => {
         .map((element) => $(element).text().trim());
 
     const content = $('[id^="vsb_content"]');
-    $('form > div > ul a').each(function () {
-        $(this).appendTo(content);
+    $('form > div > ul a').each((_, el) => {
+        $(el).appendTo(content);
         $('<br>').appendTo(content);
     });
 
     return {
-        author: info[0] || '教务处',
+        author: info[0],
         description: content.html(),
     };
 };
@@ -40,10 +40,8 @@ async function handler(ctx) {
     const subpath = ctx.req.param('subpath');
 
     const url = `http://dean.xjtu.edu.cn/${subpath.replaceAll('.htm', '')}.htm`;
-    const base = url.split('/').slice(0, -1).join('/');
-
-    const list_response = await ofetch(url);
-    const $ = load(list_response);
+    const listResponse = await ofetch(url);
+    const $ = load(listResponse);
 
     const subName = $('#ny-main > div.ny-tit > div > span')
         .toArray()
@@ -53,36 +51,44 @@ async function handler(ctx) {
     const list = $('#ny-main > div.ny.wp > ul > li')
         .toArray()
         .map((item: any) => {
-            item = $(item);
-            const title = item.find('a').text();
-            const link = new URL(item.find('a').attr('href'), base).href;
+            const $item = $(item);
+            const title = $item.find('a').text();
+            const link = new URL($item.find('a').attr('href')!, url).href;
             return {
                 title,
                 link,
-                pubDate: timezone(parseDate(item.find('span').text(), 'YYYY-MM-DD'), +8),
+                category: $item
+                    .find('a i')
+                    .toArray()
+                    .map((category) =>
+                        $(category)
+                            .text()
+                            .replaceAll(/^\[|\]$/g, '')
+                    )
+                    .filter(Boolean),
+                pubDate: parseDate($item.find('span').text(), 'YYYY-MM-DD', 8),
             };
         });
 
-    const out = await Promise.all(
-        list.map((item: DataItem) =>
-            cache.tryGet(item.link!, async () => {
-                try {
+    const out = await pMap(
+        list,
+        async (item: DataItem) => {
+            try {
+                const detail = await cache.tryGet(`xjtu:dean:content:v2:${item.link}`, async () => {
                     const response = await ofetch(item.link!);
-                    const result = parseContent(response);
-
-                    item.description = result.description ?? undefined;
-                    item.author = result.author;
-                } catch {
-                    return item;
-                }
+                    return parseContent(response);
+                });
+                return { ...item, ...detail };
+            } catch {
                 return item;
-            })
-        )
+            }
+        },
+        { concurrency: 3, stopOnError: false }
     );
 
     return {
         title: `西安交大教务处 - ${subName}`,
         link: url,
-        item: out.filter((item) => item !== ''),
-    } as Data;
+        item: out,
+    } satisfies Data;
 }

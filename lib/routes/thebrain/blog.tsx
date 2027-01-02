@@ -1,130 +1,84 @@
-import type { Cheerio, CheerioAPI } from 'cheerio';
 import { load } from 'cheerio';
-import type { Element } from 'domhandler';
 import type { Context } from 'hono';
 import { raw } from 'hono/html';
 import { renderToString } from 'hono/jsx/dom/server';
+import pMap from 'p-map';
 
-import type { Data, DataItem, Route } from '@/types';
+import type { Data, DataItem, Language, Route } from '@/types';
 import { ViewType } from '@/types';
 import cache from '@/utils/cache';
 import ofetch from '@/utils/ofetch';
-import { parseDate } from '@/utils/parse-date';
+import { getRouteLimit } from '@/utils/route-limit';
+import { parseDate } from '@/utils/time';
 
-export const handler = async (ctx: Context): Promise<Data> => {
-    const limit: number = Number.parseInt(ctx.req.query('limit') ?? '30', 10);
+const baseUrl = 'https://www.thebrain.com';
 
-    const baseUrl = 'https://www.thebrain.com';
-    const targetUrl: string = new URL('blog', baseUrl).href;
+const fetchDetails = async (link: string): Promise<Partial<DataItem>> => {
+    const response = await ofetch(link);
+    const $ = load(response);
+    const article = $('main article');
+    const header = article.children('header');
+    const author = header.find('a[href^="/blog/authors/"]').last();
+    const authorHref = author.attr('href');
+
+    // The header carries the title and byline, plus an introduction on some posts.
+    const intro = header.find('.cms-markdown').html() ?? '';
+    article.find('header, footer, button, script').remove();
+    const body = article.html();
+
+    return {
+        ...(body && { description: intro + body }),
+        ...(authorHref && { author: [{ name: author.text(), url: new URL(authorHref, baseUrl).href }] }),
+    };
+};
+
+const handler = async (ctx: Context): Promise<Data> => {
+    const limit = getRouteLimit(ctx, 30);
+    const targetUrl = `${baseUrl}/about/whats-new?type=blog`;
 
     const response = await ofetch(targetUrl);
-    const $: CheerioAPI = load(response);
-    const language = $('html').attr('lang') ?? 'en';
+    const $ = load(response);
+    const language = ($('html').attr('lang') ?? 'en') as Language;
 
-    let items: DataItem[] = [];
-
-    items = $('div.blog-row')
-        .slice(0, limit)
+    const list = $('main a[href]:has(h3)')
         .toArray()
-        .map((el): Element => {
-            const $el: Cheerio<Element> = $(el);
-            const $aEl: Cheerio<Element> = $el.find('h4 a');
+        .slice(0, limit)
+        .map((el): DataItem => {
+            const $el = $(el);
+            const title = $el.find('h3').text();
+            const imageSrc = $el.find('img').attr('src');
+            const image = imageSrc ? new URL(imageSrc, baseUrl).href : undefined;
+            const summary = $el.find('h3 + p').html();
+            const date = $el.find('span.tabular-nums').text();
 
-            const title: string = $aEl.text();
-            const image: string | undefined = $el.find('div.round-corner-images img').attr('src') ? `https:${$el.find('div.round-corner-images img').attr('src')?.split(/\?/)[0]}` : undefined;
-            const description: string | undefined = renderToString(
-                <>
-                    {image ? (
-                        <figure>
-                            <img src={image} alt={title} />
-                        </figure>
-                    ) : null}
-                    {$el.find('p.small-text').next().html() ? raw($el.find('p.small-text').next().html()) : null}
-                </>
-            );
-            const pubDateStr: string | undefined = $el.find('p.small-text').text();
-            const linkUrl: string | undefined = $aEl.attr('href');
-            const upDatedStr: string | undefined = pubDateStr;
-
-            const processedItem: DataItem = {
+            return {
                 title,
-                description,
-                pubDate: pubDateStr ? parseDate(pubDateStr) : undefined,
-                link: linkUrl ? new URL(linkUrl, baseUrl).href : undefined,
-                content: {
-                    html: description,
-                    text: description,
-                },
+                link: new URL($el.attr('href')!, baseUrl).href,
+                pubDate: date ? parseDate(`${date} +0000`, 'MMM D, YYYY ZZ') : undefined,
+                description: renderToString(
+                    <>
+                        {image ? <img src={image} alt={title} /> : null}
+                        {summary ? <p>{raw(summary)}</p> : null}
+                    </>
+                ),
                 image,
-                banner: image,
-                updated: upDatedStr ? parseDate(upDatedStr) : undefined,
-                language,
             };
-
-            return processedItem;
         });
 
-    items = await Promise.all(
-        items.map((item) => {
-            if (!item.link) {
-                return item;
-            }
-
-            return cache.tryGet(item.link, async (): Promise<DataItem> => {
-                const detailResponse = await ofetch(item.link);
-                const $$: CheerioAPI = load(detailResponse);
-
-                const title: string = $$('h2.gradient-heading').text() || $$('h1.gradient-heading').text();
-
-                $$('h2.gradient-heading').remove();
-                $$('div#shareDiv').remove();
-
-                const description: string | undefined = $$('div.blog-content').html() || $$('div.docs-section').html() || undefined;
-                const pubDateStr: string | undefined = $$('div.blog-meta').text();
-                const categoryEls: Element[] = $$('a.under-category').toArray();
-                const categories: string[] = [...new Set(categoryEls.map((el) => $$(el).text()).filter(Boolean))];
-                const authorEls: Element[] = $$('img.avatar').toArray();
-                const authors: DataItem['author'] = authorEls.map((authorEl) => {
-                    const $$authorEl: Cheerio<Element> = $$(authorEl).parent().next().find('a');
-
-                    return {
-                        name: $$authorEl.text(),
-                        url: $$authorEl.attr('href') ? new URL($$authorEl.attr('href') as string, baseUrl).href : undefined,
-                        avatar: `https:${$$(authorEl).attr('src')?.split(/\?/)[0]}`,
-                    };
-                });
-                const upDatedStr: string | undefined = pubDateStr;
-
-                const processedItem: DataItem = {
-                    title,
-                    description,
-                    pubDate: pubDateStr ? parseDate(pubDateStr) : item.pubDate,
-                    category: categories,
-                    author: authors,
-                    content: {
-                        html: description,
-                        text: description,
-                    },
-                    updated: upDatedStr ? parseDate(upDatedStr) : item.updated,
-                    language,
-                };
-
-                return {
-                    ...item,
-                    ...processedItem,
-                };
-            });
-        })
+    const items = await pMap(
+        list,
+        async (item) => {
+            const details = await cache.tryGet(`thebrain:blog:v3:${item.link}`, () => fetchDetails(item.link!));
+            return { ...item, ...details };
+        },
+        { concurrency: 3 }
     );
 
     return {
-        title: $('title').text(),
+        title: 'TheBrain Blog',
         link: targetUrl,
         item: items,
-        allowEmpty: true,
-        image: $('img.navbar-logo').attr('src') ? new URL($('img.navbar-logo').attr('src') as string, baseUrl).href : undefined,
         language,
-        id: targetUrl,
     };
 };
 
@@ -149,7 +103,7 @@ export const route: Route = {
     },
     radar: [
         {
-            source: ['www.thebrain.com/blog'],
+            source: ['www.thebrain.com/blog', 'www.thebrain.com/about/whats-new'],
             target: '/blog',
         },
     ],

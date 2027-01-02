@@ -5,6 +5,9 @@ import wait from '@/utils/wait';
 process.env.NODE_NAME = 'mock';
 process.env.ALLOW_ORIGIN = 'rsshub.mock';
 
+// The first load of the whole app takes seconds, keep it out of the time limit of a single test
+await import('@/app');
+
 let etag;
 
 afterEach(async () => {
@@ -17,7 +20,7 @@ afterAll(() => {
 });
 
 describe('header', () => {
-    it(`header`, async () => {
+    it('header', async () => {
         const app = (await import('@/app')).default;
         const { config } = await import('@/config');
         const response = await app.request('/test/1');
@@ -32,7 +35,7 @@ describe('header', () => {
         expect(response.headers.get('x-rsshub-route')).toBe('/test/:id/:params?');
     });
 
-    it(`etag`, async () => {
+    it('etag', async () => {
         const app = (await import('@/app')).default;
         const response = await app.request('/test/1', {
             headers: {

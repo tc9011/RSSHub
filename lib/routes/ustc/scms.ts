@@ -1,10 +1,10 @@
 import { load } from 'cheerio';
+import pMap from 'p-map';
 
-import type { Route } from '@/types';
+import type { DataItem, Route } from '@/types';
 import cache from '@/utils/cache';
 import got from '@/utils/got';
-import { parseDate } from '@/utils/parse-date';
-import timezone from '@/utils/timezone';
+import { parseDate } from '@/utils/time';
 // import InvalidParameterError from '@/errors/types/invalid-parameter';
 
 const map = new Map([
@@ -31,23 +31,23 @@ export const route: Route = {
     },
     radar: [
         {
-            source: ['scms.ustc.edu.cn/:id/list.htm'],
-            target: '/scms',
+            source: ['scms.ustc.edu.cn/:type/list.htm'],
+            target: '/scms/:type',
         },
     ],
     name: '化学与材料科学学院',
     maintainers: ['boxie123'],
     handler,
     url: 'scms.ustc.edu.cn/',
-    description: `| 院内新闻 | 通知公告 | 科研动态 | 学术活动 | 其他 |
-| -------- | -------- | -------- | -------- | -------- |
-| ynxw     | tzgg     | kydt     | xshd     | 自定义id  |`,
+    description: `| 院内新闻 | 通知公告 | 科研动态 | 学术活动 | 其他      |
+| -------- | -------- | -------- | -------- | --------- |
+| ynxw     | tzgg     | kydt     | xshd     | 自定义 id |`,
 };
 
 async function handler(ctx) {
     const type = ctx.req.param('type') ?? 'tzgg';
     const info = map.get(type);
-    //  ?? { title: `中国科学技术大学化学与材料科学学院 - ${type}`, id: type };
+
     // if (!info) {
     //     throw new InvalidParameterError('invalid type');
     // }
@@ -57,16 +57,14 @@ async function handler(ctx) {
     const $ = load(response.data);
 
     const pageTitle = info?.title ?? $('head > title').text();
-
-    let items = $('#wp_news_w6 > .wp_article_list > .list_item')
+    let items = $('.col_news_list .news_list > li')
         .toArray()
-        .map((item) => {
+        .map((item): DataItem => {
             const elem = $(item);
-            const title = elem.find('.Article_Title > a').attr('title').trim();
-            let link = elem.find('.Article_Title > a').attr('href');
-            link = link.startsWith('/') ? host + link : link;
-            // Assume that the articles are published at 12:00 UTC+8
-            const pubDate = timezone(parseDate(elem.find('.Article_PublishDate').text(), 'YYYY-MM-DD'), -4);
+            const title = elem.find('.news_title').text();
+            let link = elem.find('a').attr('href');
+            link = link!.startsWith('/') ? host + link : link;
+            const pubDate = parseDate(elem.find('.news_meta').text(), 'YYYY-MM-DD', 8);
             return {
                 title,
                 pubDate,
@@ -74,20 +72,26 @@ async function handler(ctx) {
             };
         });
 
-    items = await Promise.all(
-        items.map((item) =>
-            cache.tryGet(item.link, async () => {
-                let desc = '';
+    items = await pMap(
+        items,
+        async (item) => {
+            const details = await cache.tryGet<Pick<DataItem, 'description' | 'author'>>(`ustc:scms:detail:${item.link}`, async () => {
+                const details: Pick<DataItem, 'description' | 'author'> = {};
                 try {
                     const response = await got(item.link);
-                    desc = load(response.data)('div.wp_articlecontent').html();
-                    item.description = desc;
+                    const $detail = load(response.data);
+                    details.description = $detail('div.wp_articlecontent').html();
+                    details.author = $detail('.arti_publisher')
+                        .text()
+                        .replace(/^发布者[：:]\s*/, '');
                 } catch {
                     // Intranet only contents
                 }
-                return item;
-            })
-        )
+                return details;
+            });
+            return { ...item, ...details };
+        },
+        { concurrency: 3 }
     );
 
     return {

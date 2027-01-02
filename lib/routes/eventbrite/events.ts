@@ -4,13 +4,13 @@ import type { Context } from 'hono';
 import type { Data, DataItem, Route } from '@/types';
 import { toTitleCase } from '@/utils/common-utils';
 import ofetch from '@/utils/ofetch';
-import { parseDate } from '@/utils/parse-date';
+import { parseDate } from '@/utils/time';
 
 export const route: Route = {
     path: '/:region/:eventType?/:includePromoted?',
     categories: ['other'],
     example: '/eventbrite/canada--toronto/all-events',
-    parameters: { eventType: 'category of events for filtering', region: 'Region or scope of events' },
+    parameters: { eventType: 'category of events for filtering', region: 'Region or scope of events', includePromoted: 'Include promoted events, `false` by default' },
     features: {
         requireConfig: false,
         requirePuppeteer: false,
@@ -61,7 +61,7 @@ export const route: Route = {
             if (eventData === undefined) {
                 const pElements = el.find('p');
                 return {
-                    title: fallbackTitle,
+                    title: fallbackTitle ?? '',
                     author: pElements.length > 1 ? $(pElements[1]).text() : undefined,
                 };
             }
@@ -72,11 +72,11 @@ export const route: Route = {
                 pubDate: parseDate(eventData.published),
                 author: eventData.primary_organizer === undefined ? JSON.stringify(eventData) : eventData.primary_organizer.name,
                 category: eventData.tags.map((tag) => tag.display_name),
-                image: eventData.image.original.url,
+                image: eventData.image?.original.url,
                 description: eventData.summary,
                 id: eventData.eventbrite_event_id,
                 content: {
-                    html: `${eventDate(eventData)}<br>${getAuthor(eventData)}<br>${getTicketPriceRange(eventData)}`,
+                    html: [eventDate(eventData), getAuthor(eventData), getTicketPriceRange(eventData)].filter(Boolean).join('<br>'),
                     text: '',
                 },
             };
@@ -98,8 +98,8 @@ function getAuthor(event: EventbriteEvent) {
 }
 
 function getTicketPriceRange(event: EventbriteEvent) {
-    const minPrice = event.ticket_availability.minimum_ticket_price.display;
-    const maxPrice = event.ticket_availability.maximum_ticket_price.display;
+    const minPrice = event.ticket_availability.minimum_ticket_price?.display;
+    const maxPrice = event.ticket_availability.maximum_ticket_price?.display;
     if (minPrice === maxPrice) {
         return minPrice;
     }
@@ -129,7 +129,7 @@ interface EventbriteEvent {
     tags: Array<{
         display_name: string;
     }>;
-    image: {
+    image?: {
         url: string;
         original: {
             url: string;
@@ -139,10 +139,10 @@ interface EventbriteEvent {
     ticket_availability: {
         maximum_ticket_price: {
             display: string;
-        };
+        } | null;
         minimum_ticket_price: {
             display: string;
-        };
+        } | null;
         is_free: boolean;
     };
     timezone: string;

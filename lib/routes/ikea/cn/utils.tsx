@@ -1,12 +1,13 @@
 import { renderToString } from 'hono/jsx/dom/server';
 
-import md5 from '@/utils/md5';
+import { md5 } from '@/utils/hash';
 
 const generateRequestHeaders = () => {
-    const now = Math.round(Date.now() / 1000);
+    const now = Math.round(Temporal.Now.instant().epochMilliseconds / 1000);
     return {
+        'Accept-Language': 'zh-CN',
         'X-Client-Platform': 'WechatMiniprogram',
-        'X-Client-DeviceId': md5(now.toString()),
+        'X-Client-DeviceId': md5(String(now)),
     };
 };
 
@@ -30,11 +31,11 @@ const generateProductItem = (product) => {
                 <p>尺寸：{measureText}</p>
                 {isFamilyOffer ? (
                     <>
-                        <p>会员价格：\u00A5{currentPrice}</p>
-                        <p>非会员价格：\u00A5{originalPrice}</p>
+                        <p>会员价格：¥{currentPrice}</p>
+                        <p>非会员价格：¥{originalPrice}</p>
                     </>
                 ) : (
-                    <p>价格：\u00A5{currentPrice}</p>
+                    <p>价格：¥{currentPrice}</p>
                 )}
                 <p>
                     {images.map((image) => (

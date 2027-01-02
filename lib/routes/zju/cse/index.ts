@@ -1,11 +1,13 @@
 import { load } from 'cheerio';
+import { FetchError } from 'ofetch';
+import pMap from 'p-map';
 
 import type { Route } from '@/types';
 import cache from '@/utils/cache';
 import got from '@/utils/got';
-import { parseDate } from '@/utils/parse-date';
-import timezone from '@/utils/timezone';
+import { parseDate } from '@/utils/time';
 
+class ArticleUnavailableError extends Error {}
 export const route: Route = {
     path: '/cse/:category?',
     categories: ['university'],
@@ -27,8 +29,8 @@ export const route: Route = {
     description: `栏目类型
 
 | 简讯专栏 | 本科生教育 | 研究生教育 | 科研学术 | 人事工作 | 学生思政 | 对外交流 | 就业指导 |
-| ------ | ------- | ------- | ------ | ------ | ------ | ------ | ------ |
-|   -    |  bksjy  |  yjsjy  |  kyxs  |  rsgz  |  xssz  |  dwjl  |  jyzd  |`,
+| -------- | ---------- | ---------- | -------- | -------- | -------- | -------- | -------- |
+| -        | bksjy      | yjsjy      | kyxs     | rsgz     | xssz     | dwjl     | jyzd     |`,
 };
 
 async function handler(ctx) {
@@ -69,30 +71,44 @@ async function handler(ctx) {
                 link: resolved,
             };
         })
-        .filter((item): item is { title: string; link: string } => item !== null);
+        .filter(
+            (
+                item
+            ): item is {
+                title: string;
+                link: string;
+            } => item !== null
+        );
+    const items = await pMap(
+        list,
+        async (item) => {
+            try {
+                const details = await cache.tryGet(`zju:cse:details:${item.link}`, async () => {
+                    const res = await got(item.link);
+                    const content = load(res.data);
 
-    const items = await Promise.all(
-        list.map((item) =>
-            cache.tryGet(item.link, async () => {
-                const res = await got(item.link);
-                const content = load(res.data);
+                    const article = content('div.wp_articlecontent');
+                    if (!article.length) {
+                        throw new ArticleUnavailableError('Article content is unavailable; the source may require a campus connection or login.');
+                    }
+                    const dateText = content('span.xi14')
+                        .text()
+                        .match(/\b\d{4}-\d{2}-\d{2}\b/)?.[0];
 
-                const infoDiv = content('span.xi14').text();
-                const dateText = infoDiv.match(/\b\d{4}-\d{2}-\d{2}\b/);
-                const pubDate = timezone(parseDate(dateText ? dateText[0] : ''), +8);
-
-                // 获取正文
-                const description = content('div.wp_articlecontent').html();
-
-                return {
-                    title: item.title,
-                    pubDate,
-                    link: item.link,
-                    guid: item.link,
-                    description,
-                };
-            })
-        )
+                    return {
+                        description: article.html(),
+                        ...(dateText && { pubDate: parseDate(dateText, 8) }),
+                    };
+                });
+                return { ...item, guid: item.link, ...details };
+            } catch (error) {
+                if (error instanceof ArticleUnavailableError || error instanceof FetchError) {
+                    return { ...item, guid: item.link };
+                }
+                throw error;
+            }
+        },
+        { concurrency: 3 }
     );
 
     return {

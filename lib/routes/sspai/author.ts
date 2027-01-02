@@ -1,8 +1,10 @@
+import pMap from 'p-map';
+
 import InvalidParameterError from '@/errors/types/invalid-parameter';
 import type { Route } from '@/types';
 import cache from '@/utils/cache';
 import got from '@/utils/got';
-import { parseDate } from '@/utils/parse-date';
+import { parseDate } from '@/utils/time';
 
 async function getUserId(slug) {
     const response = await got({
@@ -39,9 +41,17 @@ export const route: Route = {
         },
     ],
     name: '作者',
-    maintainers: ['SunShinenny', 'hoilc'],
+    maintainers: ['sunshinenny', 'hoilc'],
     handler,
 };
+
+interface SourceArticle {
+    id: number;
+    title: string;
+    tags?: Array<{ title: string }>;
+    released_at: number;
+    author: { nickname: string; slug: string };
+}
 
 async function handler(ctx) {
     const id = /^\d+$/.test(ctx.req.param('id')) ? ctx.req.param('id') : await getUserId(ctx.req.param('id'));
@@ -50,34 +60,43 @@ async function handler(ctx) {
         method: 'get',
         url: api_url,
     });
-    const data = resp.data.list;
+    const data: SourceArticle[] = resp.data.list;
     const author_slug = data[0].author.slug;
     const author_nickname = data[0].author.nickname;
-    const items = await Promise.all(
-        data.map((item) => {
+    const items = await pMap(
+        data,
+        async (item) => {
             const link = `https://sspai.com/api/v1/article/info/get?id=${item.id}&view=second&support_webp=true`;
             let description = '';
 
-            const key = `sspai: ${item.id}`;
-            return cache.tryGet(key, async () => {
+            const key = `sspai:author:body:v3:${item.id}`;
+            const resolvedValue1 = await cache.tryGet(key, async () => {
                 const response = await got(link);
                 // description = response.data.data.body;
-                const articleData = response.data.data;
+                // member-only articles come back with nothing but a slug for the member API
+                const { slug } = response.data.data;
+                const articleData = slug ? (await got(`https://sspai.com/api/v1/member/article/single/info/get?slug=${slug}&view=second&support_webp=true`)).data.data : response.data.data;
                 const banner = articleData.promote_image;
                 if (banner) {
                     description = `<img src="${banner}" alt="Article Cover Image" style="display: block; margin: 0 auto;"><br>`;
                 }
                 description += articleData.body;
 
+                return { description };
+            });
+            {
+                const details = resolvedValue1;
                 return {
-                    title: item.title.trim(),
-                    description,
+                    title: item.title,
                     link: `https://sspai.com/post/${item.id}`,
                     pubDate: parseDate(item.released_at * 1000),
                     author: item.author.nickname,
+                    category: item.tags?.map((tag) => tag.title),
+                    ...details,
                 };
-            });
-        })
+            }
+        },
+        { concurrency: 3 }
     );
 
     return {

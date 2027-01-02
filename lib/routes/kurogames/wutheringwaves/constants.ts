@@ -13,12 +13,11 @@ export enum Language {
 
 /** Route parameters. */
 export enum Parameter {
-    Limit = 'limit',
     Language = 'language',
 }
 
 /** The languages supported by the API. */
-export const SUPPORTED_LANGUAGES = Object.values(Language);
+export const SUPPORTED_LANGUAGES: string[] = Object.values(Language);
 
 export interface Article {
     articleContent?: string;

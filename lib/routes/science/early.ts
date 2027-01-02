@@ -1,11 +1,11 @@
 import { load } from 'cheerio';
 
-import type { Route } from '@/types';
-import cache from '@/utils/cache';
-import got from '@/utils/got';
-import puppeteer from '@/utils/puppeteer';
+import type { Language, Route } from '@/types';
+import { getPlaywrightPage } from '@/utils/playwright';
 
 import { baseUrl, fetchDesc, getItem } from './utils';
+
+const allowedTypes = new Set(['document', 'script', 'xhr', 'fetch']);
 
 export const route: Route = {
     path: '/early/:journal?',
@@ -29,34 +29,37 @@ export const route: Route = {
     name: 'First Release',
     maintainers: ['y9c', 'TonyRL'],
     handler,
-    description: `*only Science, Science Immunology and Science Translational Medicine have first release*`,
+    description: '*only Science, Science Immunology and Science Translational Medicine have first release*',
 };
 
 async function handler(ctx) {
     const { journal = 'science' } = ctx.req.param();
     const pageUrl = `${baseUrl}/toc/${journal}/0/0`;
 
-    const { data: res } = await got(pageUrl, {
-        headers: {
-            cookie: 'cookiePolicy=iaccept;',
+    const { page, destroy } = await getPlaywrightPage(pageUrl, {
+        closeTimeout: 0,
+        onBeforeLoad: async (page) => {
+            await page.route('**/*', (route) => (allowedTypes.has(route.request().resourceType()) ? route.continue() : route.abort()));
         },
     });
-    const $ = load(res);
+    try {
+        await page.turnstile();
+        const response = await page.content();
+        const $ = load(response);
 
-    const list = $('.card-content .card-header')
-        .toArray()
-        .map((item) => getItem(item, $));
+        const list = $('.card-content .card-header')
+            .toArray()
+            .map((item) => getItem(item, $));
 
-    const browser = await puppeteer();
-    const items = await fetchDesc(list, browser, cache.tryGet);
-    await browser.close();
-
-    return {
-        title: $('head title').text(),
-        description: $('.body02').text().trim(),
-        image: `${baseUrl}/apple-touch-icon.png`,
-        link: pageUrl,
-        language: 'en-US',
-        item: items,
-    };
+        return {
+            title: $('head title').text(),
+            description: $('.body02').text().trim(),
+            image: `${baseUrl}/apple-touch-icon.png`,
+            link: pageUrl,
+            language: 'en-us' as const satisfies Language,
+            item: await fetchDesc(list, page),
+        };
+    } finally {
+        await destroy();
+    }
 }

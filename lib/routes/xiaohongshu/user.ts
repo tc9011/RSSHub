@@ -5,7 +5,9 @@ import InvalidParameterError from '@/errors/types/invalid-parameter';
 import type { Route } from '@/types';
 import { ViewType } from '@/types';
 import cache from '@/utils/cache';
+import logger from '@/utils/logger';
 import { fallback, queryToBoolean } from '@/utils/readable-social';
+import { parseDate } from '@/utils/time';
 
 import { getUser, getUserWithCookie, renderNotesFulltext } from './util';
 
@@ -62,7 +64,7 @@ async function handler(ctx) {
     const category = ctx.req.param('category');
     const routeParams = querystring.parse(ctx.req.param('routeParams'));
     const displayLivePhoto = !!fallback(undefined, queryToBoolean(routeParams.displayLivePhoto), false);
-    const url = `https://www.xiaohongshu.com/user/profile/${userId}`;
+    const url = `https://www.xiaohongshu.com/user/profile/${encodeURIComponent(userId)}`;
     const cookie = config.xiaohongshu.cookie;
 
     if (cookie && category === 'notes') {
@@ -77,13 +79,13 @@ async function handler(ctx) {
                 link: url,
                 item: notes,
             };
-        } catch {
+        } catch (error) {
             // Fallback to normal logic if cookie method fails
+            logger.warn(`Xiaohongshu full text with XIAOHONGSHU_COOKIE failed: ${error instanceof Error ? error.message : error}`);
             return await getUserFeeds(url, category);
         }
-    } else {
-        return await getUserFeeds(url, category);
     }
+    return await getUserFeeds(url, category);
 }
 
 async function getUserFeeds(url: string, category: string) {
@@ -91,7 +93,7 @@ async function getUserFeeds(url: string, category: string) {
         userPageData: { basicInfo, interactions, tags },
         notes,
         collect,
-    } = await getUser(url, cache);
+    } = await getUser(url, category === 'notes' ? 'notes' : 'collect', cache);
 
     const title = `${basicInfo.nickname} - 小红书${category === 'notes' ? '笔记' : '收藏'}`;
     const description = `${basicInfo.desc} ${tags.map((t) => t.name).join(' ')} ${interactions.map((i) => `${i.count} ${i.name}`).join(' ')}`;
@@ -99,14 +101,24 @@ async function getUserFeeds(url: string, category: string) {
 
     const renderNote = (notes) =>
         notes.flatMap((n) =>
-            n.map(({ id, noteCard }) => ({
-                title: noteCard.displayTitle,
-                link: new URL(noteCard.noteId || id, url).toString(),
-                guid: noteCard.displayTitle,
-                description: `<img src ="${noteCard.cover.infoList.pop().url} width="${noteCard.cover.width}" height="${noteCard.cover.height}"><br>${noteCard.displayTitle}`,
-                author: noteCard.user.nickname,
-                upvotes: noteCard.interactInfo.likedCount,
-            }))
+            n.map(({ noteCard, id }) => {
+                const coverUrl = noteCard.cover.infoList.pop().url;
+                const noteId = noteCard.noteId || id;
+                if (!noteId && !noteCard.time) {
+                    throw new Error('Xiaohongshu returned notes with neither an id nor a time');
+                }
+                // Visitors who are not logged in get no note ids. The time of a note tells the notes of one user apart.
+                const link = noteId ? `https://www.xiaohongshu.com/explore/${noteId}` : `${url}#${noteCard.time}`;
+                return {
+                    title: noteCard.displayTitle,
+                    link,
+                    guid: link,
+                    description: `<img src="${coverUrl}" width="${noteCard.cover.width}" height="${noteCard.cover.height}">`,
+                    author: noteCard.user.nickname,
+                    pubDate: noteCard.time ? parseDate(noteCard.time, 'x') : undefined,
+                    upvotes: noteCard.interactInfo.likedCount,
+                };
+            })
         );
     const renderCollect = (collect) => {
         if (!collect) {
@@ -120,8 +132,8 @@ async function getUserFeeds(url: string, category: string) {
         }
         return collect.data.notes.map((item) => ({
             title: item.display_title,
-            link: `${url}/${item.note_id}`,
-            description: `<img src ="${item.cover.info_list.pop().url}"><br>${item.display_title}`,
+            link: `https://www.xiaohongshu.com/explore/${item.note_id}`,
+            description: `<img src ="${item.cover.info_list.pop().url}">`,
             author: item.user.nickname,
             upvotes: item.interact_info.likedCount,
         }));
